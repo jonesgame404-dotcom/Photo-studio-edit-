@@ -1,0 +1,8 @@
+node_modules/
+android/assets/
+android/out/
+*.apk
+*.idsig
+*.keystore
+shots/
+.DS_Store

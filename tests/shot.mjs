@@ -1,0 +1,12 @@
+import { chromium } from 'playwright';
+const b = await chromium.launch();
+const p = await b.newPage({ viewport: { width: 1440, height: 900 } });
+const errs = []; p.on('pageerror', e => errs.push(e.message));
+await p.goto('http://localhost:8765/', { waitUntil: 'networkidle' });
+await p.evaluate(() => window.PAS.newDocument(700, 500, { name: 'Rail Check' }));
+await p.waitForTimeout(400);
+await p.evaluate(() => window.Tools.setActive('twirl'));
+await p.waitForTimeout(200);
+await p.screenshot({ path: 'shots/12-chart-tools.png' });
+console.log('errors:', errs.length ? errs : 'none');
+await b.close();
