@@ -448,7 +448,7 @@ function boot() {
   buildKeyMap();
   UI.init();
   if (window.Studio) Studio.init();
-  for (const mod of ['StudioIO', 'StudioType', 'Studio3D', 'StudioPattern', 'StudioWarp', 'StudioAI']) { try { if (window[mod] && window.Studio) window[mod].init(); } catch (e) { console.error(mod + ' init failed', e); } }
+  for (const mod of ['StudioIO', 'StudioType', 'Studio3D', 'StudioPattern', 'StudioWarp', 'StudioTools2', 'StudioAI']) { try { if (window[mod] && window.Studio) window[mod].init(); } catch (e) { console.error(mod + ' init failed', e); } }
   Tools.setActive('move');
   Tools.syncRail();
   UI.updateStatus();
