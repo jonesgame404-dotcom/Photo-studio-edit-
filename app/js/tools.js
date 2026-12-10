@@ -687,7 +687,7 @@ const Tools = (() => {
       const hit = pickLayerAt(pt.x, pt.y);
       if (hit) { P.Doc.active = P.layerIndex(hit.id); Bus.emit('layers'); }
       handlers.move.down(pt, e);
-      drag.move.fallback = true;
+      if (drag.move) drag.move.fallback = true;
     },
     move(pt, e) {
       const d = drag.direct;
@@ -1681,7 +1681,9 @@ const Tools = (() => {
       try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* synthetic pointers */ }
       pointers.set(e.pointerId, toLocal(e));
       if (pointers.size === 2) {
-        /* start pinch */
+        /* two fingers: object gesture (selection tool on a selected object) or view pinch */
+        const hg = handlers[active];
+        if (hg && hg.gesture && hg.gesture('start', [...pointers.values()].map(q => ({ ...q, ...toDoc(q.sx, q.sy) })), e)) { pinch = { obj: true }; return; }
         if (stroke) endStroke(true);
         const [a, b] = [...pointers.values()];
         pinch = { d: Math.hypot(a.sx - b.sx, a.sy - b.sy), z: P.View.zoom, cx: (a.sx + b.sx) / 2, cy: (a.sy + b.sy) / 2, pan: { x: P.View.panX, y: P.View.panY }, mid: { x: (a.sx + b.sx) / 2, y: (a.sy + b.sy) / 2 } };
@@ -1705,6 +1707,12 @@ const Tools = (() => {
     canvas.addEventListener('pointermove', e => {
       const L = toLocal(e);
       if (pointers.has(e.pointerId)) pointers.set(e.pointerId, L);
+      if (pinch && pinch.obj && pointers.size >= 2) {
+        const hg = handlers[active];
+        if (hg && hg.gesture) hg.gesture('move', [...pointers.values()].map(q => ({ ...q, ...toDoc(q.sx, q.sy) })), e);
+        P.requestRender();
+        return;
+      }
       if (pinch && pointers.size >= 2) {
         const [a, b] = [...pointers.values()];
         const d = Math.hypot(a.sx - b.sx, a.sy - b.sy);
@@ -1734,6 +1742,7 @@ const Tools = (() => {
     const finish = e => {
       const L = toLocal(e);
       pointers.delete(e.pointerId);
+      if (pinch && pinch.obj && pointers.size < 2) { const hg = handlers[active]; if (hg && hg.gesture) hg.gesture('end', [], e); pinch = null; pointer.down = false; P.requestRender(); return; }
       if (pointers.size < 2) pinch = null;
       const D = toDoc(L.sx, L.sy);
       const pt = { sx: L.sx, sy: L.sy, ...D };

@@ -516,6 +516,11 @@ const UI = (() => {
         wrap.querySelector('#pf-bg').onclick = () => openColorPicker('bg');
         break;
       }
+      case 'custom': {
+        wrap.className = p.cls || 'fld';
+        try { if (typeof p.render === 'function') p.render(wrap, toolId); } catch (err) { console.error(err); }
+        break;
+      }
       case 'note': {
         if (toolId !== 'clone' && toolId !== 'heal') break;
         break;
