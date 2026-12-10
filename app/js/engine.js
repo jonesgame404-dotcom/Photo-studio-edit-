@@ -216,7 +216,8 @@ function shapePath(sh) {
   switch (sh.kind) {
     case 'rect':
     case 'roundrect': {
-      const { x, y, w, h, r = 0 } = sh;
+      let { x, y, w, h, r = 0 } = sh;
+      if (w < 0) { x += w; w = -w; } if (h < 0) { y += h; h = -h; }
       const rr = Math.max(0, Math.min(r, Math.abs(w) / 2, Math.abs(h) / 2));
       if (rr > 0 && p.roundRect) p.roundRect(x, y, w, h, rr);
       else p.rect(x, y, w, h);

@@ -39,7 +39,8 @@ const VEC = (() => {
     const out = [];
     switch (sh.kind) {
       case 'rect': {
-        const { x, y, w, h, r = 0 } = sh;
+        let { x, y, w, h, r = 0 } = sh;
+        if (w < 0) { x += w; w = -w; } if (h < 0) { y += h; h = -h; }
         const rr = Math.max(0, Math.min(r, Math.abs(w) / 2, Math.abs(h) / 2));
         const pts = [];
         if (rr > 0) {

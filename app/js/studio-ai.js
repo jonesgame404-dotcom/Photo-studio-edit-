@@ -17,6 +17,15 @@ const StudioAI = (() => {
   const cfgKey = 'pas.ai';
   const cfg = Object.assign({ provider: 'openai', key: '', model: '', imageModel: '', endpoint: '', usage: { calls: 0, approxUSD: 0 }, consent: false }, JSON.parse(localStorage.getItem(cfgKey) || '{}'));
   const saveCfg = () => localStorage.setItem(cfgKey, JSON.stringify(cfg));
+  /* built-in defaults (js/ai-config.js) seed the panel until the user enters their own key */
+  (function seed() {
+    const d = window.PAS_AI_DEFAULTS; if (!d || !d.key) return;
+    const stored = JSON.parse(localStorage.getItem(cfgKey) || '{}');
+    if (stored.seededKey === d.key) return;                               /* already seeded once (kept, replaced or forgotten by the user) */
+    if (stored.key && stored.key !== d.key) return;                       /* user-entered key wins */
+    Object.assign(cfg, { provider: d.provider || cfg.provider, key: d.key, endpoint: cfg.endpoint || d.endpoint || '', model: cfg.model || d.model || '', imageModel: cfg.imageModel || d.imageModel || '', consent: cfg.consent || !!d.consent, seededKey: d.key });
+    saveCfg();
+  })();
   const PROVIDERS = {
     openai: { name: 'OpenAI', base: 'https://api.openai.com/v1', chat: 'gpt-4o-mini', image: 'gpt-image-1', vision: true, images: true, edit: true, costNote: 'Text ≈ $0.001–0.01 / request · Images ≈ $0.02–0.19 each (provider pricing applies)' },
     anthropic: { name: 'Anthropic', base: 'https://api.anthropic.com/v1', chat: 'claude-3-5-haiku-latest', image: null, vision: true, images: false, edit: false, costNote: 'Text ≈ $0.001–0.02 / request · no image generation on this provider' },
@@ -108,7 +117,10 @@ const StudioAI = (() => {
       body(b) {
         b.appendChild(f.hint('AI features call a third-party provider <b>directly from this device using your own API key</b>. The key is stored only in this browser/app storage. Requests are billed by the provider to your account; the usage estimate here is approximate.'));
         b.appendChild(f.select('Provider', cfg.provider, Object.entries(PROVIDERS).map(([k, v]) => [k, v.name]), v => { cfg.provider = v; saveCfg(); b.querySelector('#ai-cost').textContent = PROVIDERS[v].costNote; }));
-        const key = document.createElement('input'); key.type = 'password'; key.placeholder = 'API key'; key.value = cfg.key; key.style.width = '100%'; key.onchange = () => { cfg.key = key.value.trim(); saveCfg(); }; key.onkeydown = e => e.stopPropagation(); b.appendChild(f.row(key));
+        const key = document.createElement('input'); key.type = 'password'; key.placeholder = 'API key'; key.value = cfg.key; key.style.width = '100%'; key.onchange = () => { cfg.key = key.value.trim(); saveCfg(); }; key.onkeydown = e => e.stopPropagation();
+        const eye = document.createElement('button'); eye.className = 'btn sm'; eye.type = 'button'; eye.textContent = 'Show'; eye.onclick = () => { key.type = key.type === 'password' ? 'text' : 'password'; eye.textContent = key.type === 'password' ? 'Show' : 'Hide'; };
+        b.appendChild(f.row(key, eye));
+        if (window.PAS_AI_DEFAULTS && window.PAS_AI_DEFAULTS.key && cfg.key === window.PAS_AI_DEFAULTS.key) b.appendChild(f.hint(`Built-in key <code>${cfg.key.slice(0, 9)}…${cfg.key.slice(-4)}</code> is active${cfg.endpoint ? '' : ' — <b>enter the endpoint base URL of the proxy that issued it below</b> (e.g. https://your-proxy.example.com/v1)'}.`));
         const ep = document.createElement('input'); ep.placeholder = 'Custom endpoint base URL (optional, e.g. your proxy)'; ep.value = cfg.endpoint; ep.style.width = '100%'; ep.onchange = () => { cfg.endpoint = ep.value.trim().replace(/\/$/, ''); saveCfg(); }; ep.onkeydown = e => e.stopPropagation(); b.appendChild(f.row(ep));
         const m1 = document.createElement('input'); m1.placeholder = 'Text model override (optional)'; m1.value = cfg.model; m1.onchange = () => { cfg.model = m1.value.trim(); saveCfg(); }; m1.onkeydown = e => e.stopPropagation();
         const m2 = document.createElement('input'); m2.placeholder = 'Image model override (optional)'; m2.value = cfg.imageModel; m2.onchange = () => { cfg.imageModel = m2.value.trim(); saveCfg(); }; m2.onkeydown = e => e.stopPropagation();

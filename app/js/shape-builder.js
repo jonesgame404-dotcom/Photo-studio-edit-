@@ -34,12 +34,15 @@
      ================================================================ */
   const seg = (x0, y0, x1, y1, x2, y2, x3, y3, line) => ({ x0, y0, x1, y1, x2, y2, x3, y3, line: !!line });
   const lineSeg = (a, b) => seg(a.x, a.y, a.x, a.y, b.x, b.y, b.x, b.y, true);
+  /* closed: true = real closed path (closing segment may be curved); 'straight' = open path that is
+     painted as filled — the canvas closes it with a STRAIGHT chord, so the region must too */
   function anchorsToSegs(A, closed) {
     const out = []; const n = A.length; if (n < 2) return out;
     const last = closed ? n : n - 1;
     for (let i = 1; i <= last; i++) {
       const a = A[i - 1], b = A[i % n];
-      if (a.ox || a.oy || b.ix || b.iy) out.push(seg(a.x, a.y, a.x + (a.ox || 0), a.y + (a.oy || 0), b.x + (b.ix || 0), b.y + (b.iy || 0), b.x, b.y, false));
+      const chord = closed === 'straight' && i === n;
+      if (!chord && (a.ox || a.oy || b.ix || b.iy)) out.push(seg(a.x, a.y, a.x + (a.ox || 0), a.y + (a.oy || 0), b.x + (b.ix || 0), b.y + (b.iy || 0), b.x, b.y, false));
       else out.push(lineSeg(a, b));
     }
     return out;
@@ -54,6 +57,7 @@
     ];
   }
   function rectSegs(x, y, w, h, r) {
+    if (w < 0) { x += w; w = -w; } if (h < 0) { y += h; h = -h; }
     const rr = Math.max(0, Math.min(r || 0, Math.abs(w) / 2, Math.abs(h) / 2));
     if (!rr) { const p = [{ x, y }, { x: x + w, y }, { x: x + w, y: y + h }, { x, y: y + h }]; return p.map((a, i) => lineSeg(a, p[(i + 1) % 4])); }
     const k = KAPPA * rr, out = [];
@@ -81,7 +85,7 @@
       case 'path': {
         /* an open path that has a fill is painted as if closed → treat it as a closed loop (Illustrator: "consider open filled path as closed") */
         const asClosed = !!sh.closed || (sh.fill && sh.fill !== 'none' && sh.anchors && sh.anchors.length >= 3);
-        if (sh.anchors && sh.anchors.length >= 2) loops.push({ segs: anchorsToSegs(sh.anchors, asClosed), closed: asClosed });
+        if (sh.anchors && sh.anchors.length >= 2) loops.push({ segs: anchorsToSegs(sh.anchors, sh.closed ? true : (asClosed ? 'straight' : false)), closed: asClosed });
         (sh.subs || []).forEach(sub => { if (sub && sub.length >= 2) loops.push({ segs: anchorsToSegs(sub, sh.subClosed !== false), closed: sh.subClosed !== false }); });
         break;
       }
@@ -171,6 +175,10 @@
           if (!pts.length) pts.push(prev);
           for (let i = 1; i <= n; i++) {
             const t = i / n; const q = i === n ? { x: s.x3, y: s.y3 } : cubicAt(s, t);
+            if (!isFinite(q.x) || !isFinite(q.y)) continue;
+            /* zero-length pieces (e.g. the straight run of a fully-rounded rect) would produce NaN
+               parameters in the intersection pass and poison every vertex downstream */
+            if (Math.abs(q.x - prev.x) < 1e-9 && Math.abs(q.y - prev.y) < 1e-9) continue;
             pieces.push({ ax: prev.x, ay: prev.y, bx: q.x, by: q.y, s: si, l: li, k: ki, t0: (i - 1) / n, t1: t, seg: s, splits: null });
             pts.push(q); prev = q;
           }
@@ -191,7 +199,7 @@
       const out = []; for (let cy = cy0; cy <= cy1; cy++) for (let cx = cx0; cx <= cx1; cx++) out.push(cy * gw + cx); return out;
     };
     pieces.forEach((p, i) => cellsOf(p.ax, p.ay, p.bx, p.by).forEach(c => { let a = grid.get(c); if (!a) grid.set(c, a = []); a.push(i); }));
-    const addSplit = (p, t, pt) => { if (t <= 1e-9 || t >= 1 - 1e-9) return; (p.splits || (p.splits = [])).push({ t, pt }); };
+    const addSplit = (p, t, pt) => { if (!(t > 1e-9 && t < 1 - 1e-9) || !isFinite(pt.x) || !isFinite(pt.y)) return; (p.splits || (p.splits = [])).push({ t, pt }); };
     const EPS = 1e-9;
     const tested = new Set();
     pieces.forEach((p, i) => {
@@ -207,7 +215,8 @@
         if (Math.abs(den) < 1e-9 * lenP * lenQ) {
           /* parallel — collinear overlap? */
           if (Math.abs(qpx * ry - qpy * rx) > 1e-6 * lenP) return;
-          const rr = rx * rx + ry * ry;
+          const rr = rx * rx + ry * ry; const ss0 = sx * sx + sy * sy;
+          if (rr < 1e-18 || ss0 < 1e-18) return;
           const t0 = (qpx * rx + qpy * ry) / rr, t1 = ((q.bx - p.ax) * rx + (q.by - p.ay) * ry) / rr;
           addSplit(p, t0, { x: q.ax, y: q.ay }); addSplit(p, t1, { x: q.bx, y: q.by });
           const ss = sx * sx + sy * sy;
@@ -231,6 +240,7 @@
     const verts = []; const vkey = new Map();
     const q = 1 / weld;
     const vid = pt => {
+      if (!isFinite(pt.x) || !isFinite(pt.y)) throw new Error('non-finite vertex');
       const kx = Math.round(pt.x * q), ky = Math.round(pt.y * q);
       /* look at neighbouring cells so points straddling a rounding boundary still weld */
       for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
@@ -318,12 +328,23 @@
       cyc.bbox = pts.reduce((b, p) => ({ x0: Math.min(b.x0, p.x), y0: Math.min(b.y0, p.y), x1: Math.max(b.x1, p.x), y1: Math.max(b.y1, p.y) }), { x0: 1e18, y0: 1e18, x1: -1e18, y1: -1e18 });
       cycles.push(cyc);
     });
-    /* the largest-|area| cycle is always the boundary of an unbounded face; bounded faces have the opposite sign */
-    let sign = 1;
-    const big = cycles.slice().sort((a, b) => Math.abs(b.area) - Math.abs(a.area))[0];
-    if (big && Math.abs(big.area) > 1e-9) sign = big.area > 0 ? -1 : 1;
+    /* bounded faces vs. outer boundaries — decided PER CONNECTED COMPONENT: inside one component the
+       largest-|area| cycle is always the boundary of the unbounded face and every bounded face has the
+       opposite orientation. (Deciding this globally from the single largest cycle broke documents with
+       several disjoint groups of shapes: when the biggest shape did not touch the others, every face of
+       the other groups was mis-classified as a hole and those shapes "had no regions".) */
+    const comp = verts.map((_, i) => i); const cfind = i => comp[i] === i ? i : (comp[i] = cfind(comp[i]));
+    live.forEach(e => { const a = cfind(e.a), b = cfind(e.b); if (a !== b) comp[a] = b; });
+    const compBig = new Map();
+    cycles.forEach(c => { if (Math.abs(c.area) < 1e-9) return; const k = cfind(c.hs[0].v); const cur = compBig.get(k); if (!cur || Math.abs(c.area) > Math.abs(cur.area)) compBig.set(k, c); });
+    let sign = 1; { const big = cycles.slice().sort((a, b) => Math.abs(b.area) - Math.abs(a.area))[0]; if (big && Math.abs(big.area) > 1e-9) sign = big.area > 0 ? -1 : 1; }
     const faces = []; const holes = [];
-    cycles.forEach(c => { if (Math.abs(c.area) < 1e-9) return; if (c.area * sign > 0) { c.face = faces.length; faces.push(c); } else holes.push(c); });
+    cycles.forEach(c => {
+      if (Math.abs(c.area) < 1e-9) return;
+      const big = compBig.get(cfind(c.hs[0].v)); const csign = big ? (big.area > 0 ? -1 : 1) : sign;
+      if (c === big) { holes.push(c); return; }
+      if (c.area * csign > 0) { c.face = faces.length; faces.push(c); } else holes.push(c);
+    });
     /* assign hole cycles to the smallest face containing them */
     holes.forEach(hc => {
       const tp = insidePoint(hc, verts, -1); if (!tp) return;
@@ -351,16 +372,35 @@
     const parent = faces.map((_, i) => i); const find = i => parent[i] === i ? i : (parent[i] = find(parent[i]));
     const sameSet = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
     if (gap > 0) faces.forEach(f => { f.hs.forEach(h => { if (!h.e.src.bridge) return; const g = h.twin.faceOf; if (g >= 0 && sameSet(faces[g].containers, f.containers)) parent[find(f.face)] = find(g); }); });
+    /* ---- sliver faces ----
+       Two shapes that share an edge (a shape and its duplicate, a trimmed piece next to the shape it
+       was cut from, snapped/aligned objects…) flatten to polylines that are equal up to ~1e-2 px, so the
+       arrangement fills the seam with dozens of hair-thin faces. They are merged into the neighbouring
+       face they share the longest edge with, so regions stay whole and the hover outline stays clean. */
+    const perimOf = f => { let p = 0; for (let i = 0, j = f.pts.length - 1; i < f.pts.length; j = i++) p += Math.hypot(f.pts[i].x - f.pts[j].x, f.pts[i].y - f.pts[j].y); return p; };
+    const SLIVER_W = 0.2, SLIVER_A = 0.75;
+    faces.forEach(f => { const a = Math.abs(f.area); f.sliver = a < SLIVER_A || (2 * a / Math.max(1e-9, perimOf(f))) < SLIVER_W; });
+    const mergeOrder = faces.filter(f => f.sliver).sort((a, b) => Math.abs(a.area) - Math.abs(b.area));
+    mergeOrder.forEach(f => {
+      const acc = new Map();
+      f.hs.forEach(h => { const g = h.twin.faceOf; if (g == null || g < 0 || g === f.face) return; const A = verts[h.v], B = verts[h.w]; acc.set(g, (acc.get(g) || 0) + Math.hypot(B.x - A.x, B.y - A.y)); });
+      let best = -1, bl = -1;
+      acc.forEach((L, g) => { if (!faces[g].sliver && L > bl) { bl = L; best = g; } });
+      if (best < 0) acc.forEach((L, g) => { if (L > bl) { bl = L; best = g; } });
+      if (best >= 0 && find(best) !== find(f.face)) parent[find(f.face)] = find(best); else if (best < 0) f.dropped = true;
+    });
     const groups = new Map();
     faces.forEach(f => {
-      if (!f.containers.length && !isEnclosed(f)) return; /* empty faces count only when fully enclosed by paths (e.g. three crossing lines) */
-      const root = find(f.face);
-      let r = groups.get(root); if (!r) groups.set(root, r = { faces: [], containers: f.containers, top: f.top, area: 0, bbox: { x0: 1e18, y0: 1e18, x1: -1e18, y1: -1e18 }, sample: f.sample });
+      if (f.dropped) return;
+      const root = find(f.face); const rf = faces[root].sliver && !f.sliver ? f : faces[root];
+      if (!rf.containers.length && !isEnclosed(rf)) return; /* empty faces count only when fully enclosed by paths (e.g. three crossing lines) */
+      let r = groups.get(root); if (!r) groups.set(root, r = { faces: [], containers: rf.containers, top: rf.top, area: 0, bbox: { x0: 1e18, y0: 1e18, x1: -1e18, y1: -1e18 }, sample: rf.sample, face: rf.face });
+      if (!f.sliver && faces[r.face].sliver) { r.face = f.face; r.containers = f.containers; r.top = f.top; r.sample = f.sample; }
       r.faces.push(f.face); r.area += Math.abs(f.area) - (f.holes || []).reduce((a, hc) => a + Math.abs(hc.area), 0);
       r.bbox.x0 = Math.min(r.bbox.x0, f.bbox.x0); r.bbox.y0 = Math.min(r.bbox.y0, f.bbox.y0); r.bbox.x1 = Math.max(r.bbox.x1, f.bbox.x1); r.bbox.y1 = Math.max(r.bbox.y1, f.bbox.y1);
     });
     const regions = [];
-    groups.forEach(r => { if (!r.containers.length && !r.faces.every(fi => isEnclosed(faces[fi]))) return; r.rid = regions.length; r.face = r.faces[0]; regions.push(r); });
+    groups.forEach(r => { if (!r.containers.length && !r.faces.filter(fi => !faces[fi].sliver).every(fi => isEnclosed(faces[fi]))) return; r.rid = regions.length; regions.push(r); });
     const faceRegion = new Map(); regions.forEach(r => r.faces.forEach(fi => faceRegion.set(fi, r)));
     return { verts, H, faces, regions, faceRegion, shapes, shapeLoops, sign, cycles };
   }
@@ -636,12 +676,12 @@
     },
     cancel() { St.dragging = false; St.sel = new Set(); St.path = []; },
     overlay(g) {
-      const arr = St.arr || arrangement(); if (!arr) return;
+      const arr = arrangement(); if (!arr) return;
       const o = ts(); const col = o.preview || '#ff4fa3'; const z = P().View.zoom || 1;
       g.save();
       /* faint outline of every detected region */
       g.lineWidth = 1 / z; g.strokeStyle = hexA(col, .55); g.setLineDash([3 / z, 3 / z]);
-      arr.regions.forEach(r => r.faces.forEach(fi => { const f = arr.faces[fi]; tracePoly(g, f.pts); (f.holes || []).forEach(hc => { tracePoly(g, hc.pts); }); g.stroke(); }));
+      arr.regions.forEach(r => r.faces.forEach(fi => { const f = arr.faces[fi]; if (f.sliver) return; tracePoly(g, f.pts); (f.holes || []).forEach(hc => { tracePoly(g, hc.pts); }); g.stroke(); }));
       g.setLineDash([]);
       /* selected regions */
       const paintFace = (f, a) => { const face = arr.faces[f]; if (!face) return; g.beginPath(); pathPoly(g, face.pts); (face.holes || []).forEach(hc => pathPoly(g, hc.pts)); g.fillStyle = hexA(col, a); g.fill('evenodd'); g.lineWidth = 1.5 / z; g.strokeStyle = col; g.stroke(); };

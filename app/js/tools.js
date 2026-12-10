@@ -1355,7 +1355,7 @@ const Tools = (() => {
     switch (d.kind) {
       case 'rect':
       case 'roundrect':
-        return { ...base, kind: 'rect', x: Math.min(x0, x1), y: Math.min(y0, y1), w: x1 - x0, h: y1 - y0, r: s.radius || (d.kind === 'roundrect' ? 24 : 0) };
+        return { ...base, kind: 'rect', x: Math.min(x0, x1), y: Math.min(y0, y1), w: Math.abs(x1 - x0), h: Math.abs(y1 - y0), r: s.radius || (d.kind === 'roundrect' ? 24 : 0) };
       case 'ellipse':
         return { ...base, kind: 'ellipse', cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, rx: Math.abs(x1 - x0) / 2, ry: Math.abs(y1 - y0) / 2 };
       case 'line':
