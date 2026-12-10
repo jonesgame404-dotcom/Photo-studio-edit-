@@ -248,6 +248,13 @@ function shapePath(sh) {
       p.moveTo(A[0].x, A[0].y);
       for (let i = 1; i < A.length; i++) bezierSeg(p, A[i - 1], A[i]);
       if (sh.closed) { bezierSeg(p, A[A.length - 1], A[0]); p.closePath(); }
+      /* compound path: sub-paths (holes / islands) — filled with the even-odd rule, see fillRuleOf() */
+      (sh.subs || []).forEach(sub => {
+        if (!sub || sub.length < 2) return;
+        p.moveTo(sub[0].x, sub[0].y);
+        for (let i = 1; i < sub.length; i++) bezierSeg(p, sub[i - 1], sub[i]);
+        if (sh.subClosed !== false) { bezierSeg(p, sub[sub.length - 1], sub[0]); p.closePath(); }
+      });
       break;
     }
     default:
@@ -257,6 +264,7 @@ function shapePath(sh) {
   }
   return p;
 }
+function fillRuleOf(sh) { return sh && sh.fillRule ? sh.fillRule : (sh && sh.subs && sh.subs.length ? 'evenodd' : 'nonzero'); }
 function bezierSeg(p, a, b) {
   if ((a.ox || a.oy || b.ix || b.iy)) {
     p.bezierCurveTo(a.x + (a.ox || 0), a.y + (a.oy || 0), b.x + (b.ix || 0), b.y + (b.iy || 0), b.x, b.y);
@@ -272,12 +280,12 @@ function drawShape(g, sh, alpha = 1) {
   const hasFill = !!(fill && fill !== 'none');
   if (sh.fills && sh.fills.length) sh.fills.forEach(f => {
     if (!f || f.color === 'none' || f.hidden) return;
-    g.save(); g.globalAlpha *= (f.opacity ?? 1); g.fillStyle = f.color || '#888'; g.fill(p); g.restore();
+    g.save(); g.globalAlpha *= (f.opacity ?? 1); g.fillStyle = f.color || '#888'; g.fill(p, fillRuleOf(sh)); g.restore();
   });
   if (hasFill) {
     if (typeof fill === 'object' && window.VEC && window.VEC.drawFill(g, sh, p)) { /* VEC handled it */ }
-    else if (typeof fill === 'object') { g.fillStyle = (fill.color || '#1473e6'); g.fill(p); }
-    else { g.fillStyle = fill; g.fill(p); }
+    else if (typeof fill === 'object') { g.fillStyle = (fill.color || '#1473e6'); g.fill(p, fillRuleOf(sh)); }
+    else { g.fillStyle = fill; g.fill(p, fillRuleOf(sh)); }
   }
   if (sh.strokes && sh.strokes.length) [...sh.strokes].sort((a, b) => (b.width || 0) - (a.width || 0)).forEach(st => {
     if (!st || st.color === 'none' || st.hidden || !(st.width > 0)) return;
@@ -299,7 +307,7 @@ function drawShape(g, sh, alpha = 1) {
     }
     g.setLineDash([]);
   }
-  if (fill === 'none' && (!sh.stroke || sh.stroke === 'none')) { g.fillStyle = '#888'; g.fill(p); }
+  if (fill === 'none' && (!sh.stroke || sh.stroke === 'none')) { g.fillStyle = '#888'; g.fill(p, fillRuleOf(sh)); }
   g.restore();
 }
 function shapeBounds(sh) {
@@ -351,9 +359,9 @@ function hitShape(sh, x, y, tol = 6) {
     const g = document.createElement('canvas').getContext('2d');
     g.lineWidth = Math.max(tol * 2, (sh.strokeWidth || 1) + tol);
     if (sh.kind === 'line' || (sh.kind === 'path' && !sh.closed && !sh.fill)) return g.isPointInStroke(shapePath(sh), x, y);
-    if (sh.fill && sh.fill !== 'none') { if (g.isPointInPath(shapePath(sh), x, y)) return true; }
+    if (sh.fill && sh.fill !== 'none') { if (g.isPointInPath(shapePath(sh), x, y, fillRuleOf(sh))) return true; }
     if (sh.stroke && sh.stroke !== 'none') return g.isPointInStroke(shapePath(sh), x, y);
-    return g.isPointInPath(shapePath(sh), x, y);
+    return g.isPointInPath(shapePath(sh), x, y, fillRuleOf(sh));
   } catch (e) { return false; }
 }
 

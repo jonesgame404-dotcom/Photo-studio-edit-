@@ -484,6 +484,7 @@ const UI = (() => {
           else if (p.act === '100') P.setZoom(1);
           else if (p.act === 'outlines') convertToOutlines();
           else if (p.act === 'apply-xf' && window.XF) window.XF.applyPropTransform(p);
+          else if (typeof p.fn === 'function') p.fn();
           Bus.emit('view');
         };
         wrap.appendChild(b);

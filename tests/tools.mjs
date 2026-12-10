@@ -228,10 +228,11 @@ const build = await page.evaluate(async () => {
   await window.__drag(380, 470, 480, 540);
   await window.__drag(440, 500, 540, 570);
   const n0 = P.Doc.layers.length;
+  { const ids = P.Doc.layers.slice(-2).map(l => l.id); Studio.setSel(ids, ids[1]); }
   T.setActive('shapebuilder');
-  await window.__click(460, 520);   /* overlap area */
-  out.dbg = { n0, n1: P.Doc.layers.length, act: P.activeLayer().type };
-  out.union = P.Doc.layers.length <= n0 - 1 && P.Doc.layers.length >= n0 - 2 && P.activeLayer().type === 'vector';
+  await window.__drag(395, 480, 530, 560);   /* drag across rect A → overlap → rect B = merge into one path */
+  out.dbg = { n0, n1: P.Doc.layers.length, act: P.activeLayer().type, kind: P.activeLayer().shape && P.activeLayer().shape.kind };
+  out.union = P.Doc.layers.length === n0 - 1 && P.activeLayer().type === 'vector' && P.activeLayer().shape.kind === 'path';
   /* live paint on blue circle region of a drawn ellipse */
   T.setActive('ellipse');
   await window.__drag(620, 300, 760, 420);
