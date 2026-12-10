@@ -763,11 +763,14 @@ function getComposite() {
       const gid = l.groupId; let j = i;
       while (j < layers.length && layers[j].groupId === gid) j++;
       const grp = Doc.groups[gid];
-      if (grp.visible && grp.opacity > 0) {
+      /* groups created by Ctrl+G / Pathfinder / SVG import have no visible / opacity fields — treat as visible, opaque */
+      const gOpacity = grp.opacity == null ? 1 : grp.opacity;
+      if (grp.visible !== false && gOpacity > 0) {
         const t = acquire(Doc.width, Doc.height);
         const tg = ctx2d(t); clearCtx(tg);
-        for (let k = i; k < j; k++) drawLayerInto(tg, layers[k]);
-        g.save(); g.globalAlpha = grp.opacity; g.drawImage(t, 0, 0); g.restore();
+        if (grp.livePaint && window.LivePaint) window.LivePaint.render(tg, gid, layers.slice(i, j), drawLayerInto);
+        else for (let k = i; k < j; k++) drawLayerInto(tg, layers[k]);
+        g.save(); g.globalAlpha = gOpacity; g.drawImage(t, 0, 0); g.restore();
         release(t);
       }
       i = j;
@@ -2022,7 +2025,7 @@ window.PAS = {
   Bus, Settings, Platform, saveSettings, Colors, History, Sel, View, Adjust, Filters, CUSTOM_SHAPES,
   get Doc() { return Doc; },
   set Doc(v) { Doc = v; },
-  newDocument, createLayer, activeLayer, layerIndex, rasterize, markDirty, invalidateLayer,
+  newDocument, createLayer, activeLayer, layerIndex, rasterize, markDirty, invalidateLayer, setFg, setBg, pushRecent,
   layerSource, drawShape, drawText, shapePath, shapeBounds, hasEffects, translateShape, scaleShape, hitShape,
   textBounds, translateText, textFontStr, textCharBoxes, layoutLines, applyTextCtx,
   getComposite, pickColorAt, sampleLayerAt,

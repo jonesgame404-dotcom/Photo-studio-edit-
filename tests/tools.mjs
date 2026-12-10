@@ -238,14 +238,17 @@ const build = await page.evaluate(async () => {
   await window.__drag(620, 300, 760, 420);
   const enc = P.activeLayer();
   T.setActive('livepaint');
-  T.ts('livepaint').fill = '#22cc88';
-  const n1 = P.Doc.layers.length;
+  Object.assign(T.ts('livepaint'), { fillMode: 'Colour', fill: '#22cc88', paintFills: true, paintStrokes: false }); T.saveTS();
+  const nLP = window.LivePaint.groups().length;
   await window.__click(690, 360);
-  out.lp = P.Doc.layers.length === n1 + 1 && P.activeLayer().shape && P.activeLayer().shape.fill === '#22cc88';
-  /* live paint select → mask */
+  P.markDirty();
+  out.lp = window.LivePaint.groups().length === nLP + 1 && P.pickColorAt(690, 360) === '#22cc88' && enc.shape.fill !== '#22cc88';
+  T.ts('livepaint').fillMode = 'Swatch'; T.saveTS();
+  /* live paint select → selects the face */
   T.setActive('liveselect');
   await window.__click(690, 360);
-  out.sel = !!P.Sel.mask;
+  out.sel = window.LivePaint.state.sel.length === 1 && window.LivePaint.state.sel[0].kind === 'face';
+  window.LivePaint.state.sel = [];
   /* blend between two fresh objects */
   T.setActive('rect');
   await window.__drag(400, 560, 500, 620);
@@ -258,8 +261,8 @@ const build = await page.evaluate(async () => {
   return out;
 });
 ok(build.union, `shape builder ${JSON.stringify(build.dbg || {})}`);
-ok(build.lp, 'live paint fills enclosed region');
-ok(build.sel, 'live paint select creates selection mask');
+ok(build.lp, 'live paint fills enclosed region (Live Paint group, original path untouched)');
+ok(build.sel, 'live paint selection tool selects the face');
 ok(build.blend, `blend tool creates blend layer ${JSON.stringify(build.blendDbg || '')}`);
 
 console.log('— Gradient mesh —');
@@ -656,8 +659,9 @@ console.log('— Print tiling + Vertical type on path —');
     for (let i = 1; i <= 4; i++) { ev('pointermove', 400 + i * 6, 300 + i * 4); await wait(8); }
     ev('pointerup', 424, 316); await wait(60);
     out.tileDrag = T.active === 'printtiling';
-    /* vtypepath on an existing path */
-    const path = [...P.Doc.layers].reverse().find(l => l.type === 'vector' && l.shape && l.shape.kind === 'path' && l.shape.anchors && l.shape.anchors.length >= 2);
+    /* vtypepath on an existing path (a fresh open path in a clear area so nothing sits on top of it) */
+    const path = P.createLayer({ type: 'vector', name: 'vt-path', shape: { kind: 'path', closed: false, fill: 'none', stroke: '#000', strokeWidth: 2, anchors: [{ x: 60, y: 40 }, { x: 260, y: 40 }, { x: 300, y: 80 }] } });
+    P.Doc.layers.push(path); P.invalidateLayer(path); P.Doc.active = P.Doc.layers.length - 1; P.History.pushFull('vt path');
     if (path) {
       const a = path.shape.anchors;
       const mx = (a[0].x + a[1 % a.length].x) / 2, my = (a[0].y + a[1 % a.length].y) / 2;

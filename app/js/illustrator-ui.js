@@ -19,7 +19,10 @@
   const doc = () => P() && P().Doc;
   const toast = (m, k) => U() && U().toast && U().toast(m, k);
   const sel = () => { const d = doc(); if (!d) return []; if (S() && S().selLayers) { const ls = S().selLayers(); if (ls && ls.length) return ls; } const a = d.layers[d.active]; return a ? [a] : []; };
-  const vec = ls => ls.filter(l => l.type === 'vector' && l.shape);
+  /* members of a Live Paint group are painted per face / edge by the Live Paint tools, so the Fill /
+     Stroke squares show (and set) the default colours instead of the member path's own style */
+  const inLivePaint = l => { const d = doc(); return !!(l.groupId && d && d.groups && d.groups[l.groupId] && d.groups[l.groupId].livePaint); };
+  const vec = ls => ls.filter(l => l.type === 'vector' && l.shape && !inLivePaint(l));
   /* geometry bounds (Illustrator shows the path geometry, not the stroke-padded hit bounds) */
   function geomBounds(l) {
     if (l.type === 'vector' && l.shape && window.VEC && window.VEC.flattenShape && window.VEC.boundsOfPoly) {

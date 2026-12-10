@@ -393,14 +393,16 @@
     faces.forEach(f => {
       if (f.dropped) return;
       const root = find(f.face); const rf = faces[root].sliver && !f.sliver ? f : faces[root];
-      if (!rf.containers.length && !isEnclosed(rf)) return; /* empty faces count only when fully enclosed by paths (e.g. three crossing lines) */
+      /* every bounded face is an enclosed area — including areas fenced only by crossing open paths /
+         lines (Illustrator counts those too). Faces that touch the unbounded face through a *bridge*
+         only exist thanks to gap detection and are kept as well. */
       let r = groups.get(root); if (!r) groups.set(root, r = { faces: [], containers: rf.containers, top: rf.top, area: 0, bbox: { x0: 1e18, y0: 1e18, x1: -1e18, y1: -1e18 }, sample: rf.sample, face: rf.face });
       if (!f.sliver && faces[r.face].sliver) { r.face = f.face; r.containers = f.containers; r.top = f.top; r.sample = f.sample; }
       r.faces.push(f.face); r.area += Math.abs(f.area) - (f.holes || []).reduce((a, hc) => a + Math.abs(hc.area), 0);
       r.bbox.x0 = Math.min(r.bbox.x0, f.bbox.x0); r.bbox.y0 = Math.min(r.bbox.y0, f.bbox.y0); r.bbox.x1 = Math.max(r.bbox.x1, f.bbox.x1); r.bbox.y1 = Math.max(r.bbox.y1, f.bbox.y1);
     });
     const regions = [];
-    groups.forEach(r => { if (!r.containers.length && !r.faces.filter(fi => !faces[fi].sliver).every(fi => isEnclosed(faces[fi]))) return; r.rid = regions.length; regions.push(r); });
+    groups.forEach(r => { r.enclosed = r.faces.filter(fi => !faces[fi].sliver).every(fi => isEnclosed(faces[fi])); r.rid = regions.length; regions.push(r); });
     const faceRegion = new Map(); regions.forEach(r => r.faces.forEach(fi => faceRegion.set(fi, r)));
     return { verts, H, faces, regions, faceRegion, shapes, shapeLoops, sign, cycles };
   }
@@ -448,7 +450,7 @@
     });
     return cycles;
   }
-  function cycleToAnchors(arr, cyc) {
+  function cycleToAnchors(arr, cyc, open) {
     /* merge consecutive half-edges of the same source segment into runs */
     const runs = [];
     cyc.forEach(h => {
@@ -459,7 +461,7 @@
       runs.push({ s: s.s, l: s.l, k: s.k, seg: s.seg, fwd, t0, t1, start: h.v, end: h.w });
     });
     /* wrap-around merge */
-    if (runs.length > 1) { const f = runs[0], l = runs[runs.length - 1]; if (f.s === l.s && f.l === l.l && f.k === l.k && f.fwd === l.fwd && Math.abs(l.t1 - f.t0) < 1e-9) { f.t0 = l.t0; f.start = l.start; runs.pop(); } }
+    if (!open && runs.length > 1) { const f = runs[0], l = runs[runs.length - 1]; if (f.s === l.s && f.l === l.l && f.k === l.k && f.fwd === l.fwd && Math.abs(l.t1 - f.t0) < 1e-9) { f.t0 = l.t0; f.start = l.start; runs.pop(); } }
     const curves = runs.map(r => {
       let c = r.fwd ? subCubic(r.seg, r.t0, r.t1) : reverseSeg(subCubic(r.seg, r.t1, r.t0));
       /* pin end points to the welded vertices so the loop closes exactly */
@@ -469,12 +471,13 @@
       return c;
     });
     const anchors = curves.map((c, i) => {
-      const prev = curves[(i - 1 + curves.length) % curves.length];
-      const ix = prev.line ? 0 : prev.x2 - c.x0, iy = prev.line ? 0 : prev.y2 - c.y0;
+      const prev = (open && i === 0) ? null : curves[(i - 1 + curves.length) % curves.length];
+      const ix = !prev || prev.line ? 0 : prev.x2 - c.x0, iy = !prev || prev.line ? 0 : prev.y2 - c.y0;
       const ox = c.line ? 0 : c.x1 - c.x0, oy = c.line ? 0 : c.y1 - c.y0;
       const smooth = !!(ix || iy) && !!(ox || oy) && Math.abs(ix * oy - iy * ox) < 1e-6 * (Math.hypot(ix, iy) * Math.hypot(ox, oy));
       return { x: c.x0, y: c.y0, ix, iy, ox, oy, smooth };
     });
+    if (open && curves.length) { const c = curves[curves.length - 1]; anchors.push({ x: c.x3, y: c.y3, ix: c.line ? 0 : c.x2 - c.x3, iy: c.line ? 0 : c.y2 - c.y3, ox: 0, oy: 0, smooth: false }); }
     return anchors;
   }
   function facesToShape(arr, faceIdxs, style) {
@@ -732,5 +735,5 @@
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => setTimeout(init, 0)); else setTimeout(init, 0);
 
-  window.ShapeBuilder = { build, shapeToLoops, facesToShape, boundaryCycles, components, regionAt, apply, divideAll, arrangement, subCubic, cubicAt, polyArea, pointInPoly, state: St };
+  window.ShapeBuilder = { build, shapeToLoops, facesToShape, boundaryCycles, components, regionAt, faceAt, distToPoly, cycleToAnchors, insidePoint, apply, divideAll, arrangement, subCubic, cubicAt, polyArea, pointInPoly, state: St };
 })();
