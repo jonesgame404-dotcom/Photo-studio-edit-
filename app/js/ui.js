@@ -2151,6 +2151,7 @@ const UI = (() => {
         <div style="text-align:center;padding:10px 0">
           <svg viewBox="0 0 24 24" width="56" height="56"><rect width="24" height="24" rx="5" fill="#1473e6"/><path d="M5 18.5 9.5 9l3.2 5.4 2.1-3L19 18.5z" fill="#fff"/><circle cx="16.8" cy="7" r="2" fill="#ffd666"/></svg>
           <h3 style="margin:10px 0 4px">PHOTO ART STUDIO</h3>
+          <div class="hint" style="margin-bottom:6px">Version 1.2 · Illustrator-style interface</div>
           <p class="hint">Professional photo editing & logo design.<br>Runs fully offline — your images never leave your device.</p>
         </div>`,
       buttons: [{ label: 'Close', primary: true, onClick: c => c() }]

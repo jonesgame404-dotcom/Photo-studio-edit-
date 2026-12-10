@@ -1,6 +1,6 @@
 /* Laptop mode (mini keyboard + trackpad) probe — runs with the Android flag so Settings.shortcuts is false */
 import { chromium, devices } from 'playwright';
-const b = await chromium.launch(); const ctx = await b.newContext({ ...devices['Pixel 7'], viewport: { width: 820, height: 560 } }); const p = await ctx.newPage();
+const b = await chromium.launch(); const ctx = await b.newContext({ ...devices['Pixel 7'], viewport: { width: 820, height: 800 } }); const p = await ctx.newPage();
 const errs = []; p.on('pageerror', e => errs.push(e.message));
 await p.addInitScript(() => { window.PAS_ANDROID = true; });
 await p.goto('http://localhost:8765/', { waitUntil: 'networkidle' });
