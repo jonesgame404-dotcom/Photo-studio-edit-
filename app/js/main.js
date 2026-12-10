@@ -214,7 +214,7 @@ const KEY_TOOLS = {};
 const SFAM = {}; /* Shift+letter → tool list (cycled) */
 function buildKeyMap() {
   Object.keys(KEY_TOOLS).forEach(k => delete KEY_TOOLS[k]); Object.keys(SFAM).forEach(k => delete SFAM[k]);
-  if (!PAS.Settings.shortcuts) return;
+  /* map is always built; onKeyDown gates it (virtual laptop keys bypass the Android/off setting) */
   Object.entries(Tools.defs).forEach(([id, d]) => {
     if (d.skey) {
       const m = /^Shift\+(.)$/.exec(d.skey);
@@ -244,7 +244,7 @@ function onKeyDown(e) {
   }
 
   /* ---- shortcuts disabled (Android build / user setting): only Enter/Esc commit keys above survive ---- */
-  if (!PAS.Settings.shortcuts) {
+  if (!PAS.Settings.shortcuts && !e.virtual) {
     if (e.key === 'Escape' && document.body.classList.contains('mode-full')) { e.preventDefault(); UI.exitScreenMode && UI.exitScreenMode(); }
     return;
   }

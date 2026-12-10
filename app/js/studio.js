@@ -73,7 +73,7 @@ const Studio = (() => {
       return this.defaults().filter(e => e.key !== exceptKey && this.current(e.key, e.def) === combo && combo);
     },
     handle(e) {
-      if (!Settings.shortcuts) return false;
+      if (!Settings.shortcuts && !e.virtual) return false;
       const combo = this.comboOf(e); if (!combo) return false;
       /* custom bindings first (both tools and commands) */
       for (const [k, v] of Object.entries(this.custom)) {
@@ -91,7 +91,7 @@ const Studio = (() => {
     },
     set(entryKey, combo) { if (combo == null) delete this.custom[entryKey]; else this.custom[entryKey] = combo; save('pas.keys', this.custom); if (window.rebuildKeyMap) window.rebuildKeyMap(); T().syncRail(); U().buildMenubar(); },
     editor() {
-      if (!Settings.shortcuts) { toast('Keyboard shortcuts are turned off on this device', 'err'); return; }
+      if (!Settings.shortcuts && !(window.Laptop && Laptop.isOpen())) { toast('Keyboard shortcuts are turned off on this device — open the Laptop keyboard (Window menu) to use them', 'err'); return; }
       const self = this;
       U().openDialog({
         title: 'Keyboard Shortcuts', cls: 'wide',
@@ -1117,7 +1117,7 @@ const Studio = (() => {
     U().addMenuItems('View', [null, chk('view.rulers', 'rulers'), chk('view.guides', 'guides'), chk('view.grid', 'grid'), mi('view.gridSize', () => false), null, chk('view.snapGrid', 'snapGrid'), chk('view.snapPoint', 'snapPoint'), chk('view.snapPixel', 'snapPixel'), chk('view.smartGuides', 'smartGuides'), null, mi('view.clearGuides'), mi('view.units', () => false)]);
     U().addMenu('Window', [
       ...Object.values(PANELS).map(p => [p.name, '', () => showPanel(p.id), null, () => openTab === p.id]),
-      null, ['Keyboard Shortcuts…', '', () => Keys.editor(), () => !Settings.shortcuts]
+      null, ['Keyboard Shortcuts…', '', () => Keys.editor(), () => !Settings.shortcuts && !(window.Laptop && Laptop.isOpen())]
     ], 'Help');
   }
 
