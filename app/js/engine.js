@@ -18,17 +18,16 @@ const Bus = {
 const Platform = {
   android: !!window.PAS_ANDROID || /Android/i.test(navigator.userAgent || ''),
   touch: matchMedia('(pointer: coarse)').matches,
-  get hasKeyboard() { return !this.android; }
+  get hasKeyboard() { return true; } /* Android: the Laptop keyboard (js/laptop.js) or a Bluetooth keyboard */
 };
 const Settings = Object.assign({
   maxDim: 4096, autosave: true, autosaveSec: 20, exportQuality: 92,
   showChecker: true, showAnts: true, brushCursor: true, historyBudget: 260 * 1024 * 1024,
-  /* keyboard shortcuts are removed entirely on Android; desktop keeps them (customisable) */
-  shortcuts: !Platform.android,
+  /* keyboard shortcuts are on everywhere (Android uses the on-screen Laptop keyboard or a Bluetooth keyboard); customisable, can be turned off in Settings */
+  shortcuts: true,
   pressure: true, units: 'px', rulers: false, guides: true, grid: false, gridSize: 32,
   snapGrid: false, snapPoint: true, snapPixel: false, smartGuides: true, guideColor: '#36c6ff'
 }, JSON.parse(localStorage.getItem('pas.settings') || '{}'));
-if (Platform.android) Settings.shortcuts = false;   /* hard rule: no shortcuts in the Android app */
 function saveSettings() { try { localStorage.setItem('pas.settings', JSON.stringify(Settings)); } catch (e) { } }
 
 const Colors = Object.assign({

@@ -107,7 +107,7 @@ const StudioWarp = (() => {
   }
   function registerPuppet() {
     const I = T().internals; const defs = I.defs, H = I.handlers;
-    defs.puppet = { name: 'Puppet Warp', icon: 'i-warp', grp: 'draw', cursor: false, hint: 'Click to add pins · drag a pin to bend the artwork · Enter applies · Esc cancels.', props: [{ k: 'strength', t: 'range', label: 'Falloff', min: 10, max: 150, def: 50, unit: '%' }, { k: 'mesh', t: 'check', label: 'Show pins & mesh', def: true }, { k: 'pnote', t: 'note', label: 'Vectors stay editable paths; images are re-meshed. Add 2–3 anchor pins to hold parts still.' }] };
+    defs.puppet = { skey: 'Shift+Q', name: 'Puppet Warp', icon: 'i-warp', grp: 'draw', cursor: false, hint: 'Click to add pins · drag a pin to bend the artwork · Enter applies · Esc cancels.', props: [{ k: 'strength', t: 'range', label: 'Falloff', min: 10, max: 150, def: 50, unit: '%' }, { k: 'mesh', t: 'check', label: 'Show pins & mesh', def: true }, { k: 'pnote', t: 'note', label: 'Vectors stay editable paths; images are re-meshed. Add 2–3 anchor pins to hold parts still.' }] };
     H.puppet = {
       down(pt, e) {
         let l = P.activeLayer();
@@ -144,7 +144,7 @@ const StudioWarp = (() => {
   function ttSyncProps() { const fx = tt.layer && tt.key && tt.layer.text.charFx && tt.layer.text.charFx[tt.key]; const s = T().ts('touchtype'); s.scale = fx ? Math.round(fx.sx * 100) : 100; s.rot = fx ? Math.round(fx.rot * 180 / Math.PI) : 0; s.base = fx ? -Math.round(fx.dy) : 0; T().saveTS(); Bus.emit('props'); }
   function registerTouchType() {
     const I = T().internals; const defs = I.defs, H = I.handlers;
-    defs.touchtype = { name: 'Touch Type', icon: 'i-text', grp: 'text', cursor: false, hint: 'Click a character to select it · drag to move · Shift-drag rotates · Alt-drag scales. Use the properties for exact values.', props: [{ k: 'scale', t: 'range', label: 'Scale', min: 20, max: 400, def: 100, unit: '%' }, { k: 'rot', t: 'range', label: 'Rotation', min: -180, max: 180, def: 0, unit: '°' }, { k: 'base', t: 'range', label: 'Baseline shift', min: -200, max: 200, def: 0, unit: 'px' }, { k: 'tnote', t: 'note', label: 'Per-character edits stay live — the text remains editable.' }] };
+    defs.touchtype = { skey: 'Shift+T', name: 'Touch Type', icon: 'i-text', grp: 'text', cursor: false, hint: 'Click a character to select it · drag to move · Shift-drag rotates · Alt-drag scales. Use the properties for exact values.', props: [{ k: 'scale', t: 'range', label: 'Scale', min: 20, max: 400, def: 100, unit: '%' }, { k: 'rot', t: 'range', label: 'Rotation', min: -180, max: 180, def: 0, unit: '°' }, { k: 'base', t: 'range', label: 'Baseline shift', min: -200, max: 200, def: 0, unit: 'px' }, { k: 'tnote', t: 'note', label: 'Per-character edits stay live — the text remains editable.' }] };
     H.touchtype = {
       down(pt, e) {
         let l = P.activeLayer(); if (!l || l.type !== 'text') { const hit = I.pickLayerAt(pt.x, pt.y); if (hit && hit.type === 'text') { doc().active = P.layerIndex(hit.id); l = hit; } else { toast('Click on a text object', 'err'); return; } }

@@ -140,11 +140,16 @@
   /* tool-name legends on letter keys (from Tools.defs single-letter keys) */
   function legends() {
     if (!window.Tools || !Tools.defs) return;
-    const map = {};
-    Object.entries(Tools.defs).forEach(([id, d]) => { if (d.key && /^[A-Z]$/.test(d.key) && !map[d.key]) map[d.key] = d.name; });
+    const map = {}, smap = {};
+    Object.entries(Tools.defs).forEach(([id, d]) => {
+      if (d.key && /^[A-Z]$/.test(d.key) && !map[d.key]) map[d.key] = d.name;
+      const m = d.skey && /^Shift\+([A-Z])$/.exec(d.skey); if (m && !smap[m[1]]) smap[m[1]] = d.name;
+    });
+    const shifted = mods.Shift > 0;
     keyEls.forEach(el => {
       const leg = el.querySelector('.lp-leg'); if (!leg) return;
-      const n = map[el.dataset.k.toUpperCase()];
+      const K = el.dataset.k.toUpperCase();
+      const n = shifted ? (smap[K] || '') : map[K];
       leg.textContent = n ? shortName(n) : '';
     });
   }
@@ -338,6 +343,7 @@
       else if (SHIFT[k] !== undefined && !(el.__def.label != null)) cap.textContent = k;
     });
     kbEl.classList.toggle('shifted', mods.Shift > 0);
+    legends();
   }
 
   /* ------------------------------------------------------------------

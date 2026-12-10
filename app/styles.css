@@ -578,22 +578,6 @@ body.mode-full #stage{background:#101215}
   .rail-group .tool-more{right:0;bottom:-5px}
 }
 
-/* ===== touch Enter / Cancel (commit) buttons ===== */
-#touch-commit{
-  position:fixed;right:12px;bottom:46px;display:none;gap:8px;
-  z-index:55;touch-action:manipulation
-}
-#touch-commit button{
-  min-width:48px;height:44px;padding:0 16px;border-radius:22px;
-  border:1px solid var(--line);background:var(--panel);color:var(--txt);
-  font:600 13px/1 inherit;letter-spacing:.02em;cursor:pointer;
-  box-shadow:0 6px 20px rgba(0,0,0,.45);-webkit-tap-highlight-color:transparent
-}
-#touch-commit button:active{transform:translateY(1px)}
-#touch-enter{background:var(--acc);border-color:var(--acc);color:#fff}
-#touch-esc{min-width:44px !important;padding:0 12px !important}
-@media (max-width:900px){ #touch-commit{display:flex} }
-@media (hover:none){ #touch-commit{display:flex} }
 /* rail corner badge fit + customize button */
 .rail-group .tool-more{right:-3px}
 .rail-tool{

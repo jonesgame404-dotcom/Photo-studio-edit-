@@ -267,9 +267,9 @@ const StudioType = (() => {
   const arrowHead = (x, y, ang, s) => ({ kind: 'path', closed: true, anchors: [{ x, y }, { x: x - Math.cos(ang - .4) * s, y: y - Math.sin(ang - .4) * s }, { x: x - Math.cos(ang + .4) * s, y: y - Math.sin(ang + .4) * s }].map(p => ({ ...p, ix: 0, iy: 0, ox: 0, oy: 0 })), fill: dimStyle().color, stroke: 'none', strokeWidth: 0 });
   function registerDimensionTools() {
     const I = T().internals; const defs = I.defs, H = I.handlers; const drag = {};
-    defs.lineardim = { name: 'Linear Dimension', icon: 'i-measure', grp: 'shape', hint: 'Drag between two points to place a measured dimension line.', cursor: false, props: [{ k: 'offset', t: 'range', label: 'Offset', min: 0, max: 120, def: 24, unit: 'px' }, { k: 'dimnote', t: 'note', label: 'Units, precision and colour: View → Units…' }] };
-    defs.angulardim = { name: 'Angular Dimension', icon: 'i-measure', grp: 'shape', hint: 'Click the vertex, then two points to measure the angle.', cursor: false, props: [{ k: 'adnote', t: 'note', label: 'Three clicks: vertex, first arm, second arm.' }] };
-    defs.radialdim = { name: 'Radial Dimension', icon: 'i-measure', grp: 'shape', hint: 'Click a circle / ellipse to annotate its radius (or drag from centre).', cursor: false, props: [{ k: 'rdmode', t: 'seg', label: 'Show', opts: ['Radius', 'Diameter'], def: 'Radius' }] };
+    defs.lineardim = { skey: 'Alt+Shift+D', name: 'Linear Dimension', icon: 'i-measure', grp: 'shape', hint: 'Drag between two points to place a measured dimension line.', cursor: false, props: [{ k: 'offset', t: 'range', label: 'Offset', min: 0, max: 120, def: 24, unit: 'px' }, { k: 'dimnote', t: 'note', label: 'Units, precision and colour: View → Units…' }] };
+    defs.angulardim = { skey: 'Alt+Shift+Q', name: 'Angular Dimension', icon: 'i-measure', grp: 'shape', hint: 'Click the vertex, then two points to measure the angle.', cursor: false, props: [{ k: 'adnote', t: 'note', label: 'Three clicks: vertex, first arm, second arm.' }] };
+    defs.radialdim = { skey: 'Alt+Shift+R', name: 'Radial Dimension', icon: 'i-measure', grp: 'shape', hint: 'Click a circle / ellipse to annotate its radius (or drag from centre).', cursor: false, props: [{ k: 'rdmode', t: 'seg', label: 'Show', opts: ['Radius', 'Diameter'], def: 'Radius' }] };
     const fmt = v => S().fmtU(v, dimStyle().prec);
     H.lineardim = {
       down(pt) { drag.a = { x: pt.x, y: pt.y }; drag.b = null; },

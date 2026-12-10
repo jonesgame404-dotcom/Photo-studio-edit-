@@ -7,7 +7,17 @@ await p.goto('http://localhost:8765/', { waitUntil: 'networkidle' });
 const R = {}; const ok = (k, v) => { R[k] = !!v; console.log((v ? ' ✓ ' : ' ✗ ') + k); };
 
 await p.evaluate(() => { PAS.newDocument(400, 300, {}); });
-ok('shortcuts off on Android', await p.evaluate(() => PAS.Settings.shortcuts === false));
+ok('shortcuts ON in Android build', await p.evaluate(() => PAS.Settings.shortcuts === true && PAS.Platform.android));
+ok('no ✕/Enter commit buttons', await p.evaluate(() => !document.getElementById('touch-commit') && !document.getElementById('touch-enter')));
+ok('rail shows shortcut labels on Android', await p.evaluate(() => Tools.shortcutLabel(Tools.defs.move) === 'V' && /\(V\)/.test([...document.querySelectorAll('#toolrail [data-tip]')].map(b => b.dataset.tip).join(' '))));
+/* new-tool shortcuts via the real key path */
+for (const [k, id] of [['N', 'shaper'], ['H', 'rotateview'], ['U', 'objectsonpath'], ['D', 'dimension']]) {
+  await p.evaluate(k => document.dispatchEvent(new KeyboardEvent('keydown', { key: k, shiftKey: true, bubbles: true, cancelable: true })), k);
+  ok(`Shift+${k} → ${id}`, await p.evaluate(id => Tools.active === id, id));
+}
+await p.evaluate(() => { Tools.setActive('move'); });
+ok('shortcut editor lists the new tools with keys', await p.evaluate(() => { const d = Studio.Keys.defaults(); return ['shaper', 'rotateview', 'objectsonpath', 'dimension'].every(t => d.find(e => e.key === 'tool:' + t && e.def)); }));
+ok('no duplicate Shift+letter in new assignments', await p.evaluate(() => ['Shift+N', 'Shift+H', 'Shift+U', 'Shift+D'].every(c => Object.values(Tools.defs).filter(d => d.skey === c).length === 1)));
 ok('fab present & visible', await p.evaluate(() => { const f = document.getElementById('laptop-fab'); return f && getComputedStyle(f).display !== 'none'; }));
 await p.tap('#laptop-fab'); await p.waitForTimeout(150);
 ok('panel opens from fab', await p.evaluate(() => Laptop.isOpen() && document.body.classList.contains('laptop-on')));
@@ -16,6 +26,15 @@ ok('panel on-screen', await p.evaluate(() => { const r = document.getElementById
 /* 1 · on-screen key taps drive tool shortcuts even with shortcuts off */
 await p.tap('.lp-key[data-k="b"]'); await p.waitForTimeout(80);
 ok('tap B key → Paintbrush', await p.evaluate(() => Tools.active === 'brush'));
+await p.tap('.lp-key[data-k="Shift"]'); ok('Shift layer shows Shift+letter legends', await p.evaluate(() => document.querySelector('.lp-key[data-k="n"] .lp-leg').textContent === 'Shaper'));
+await p.tap('.lp-key[data-k="n"]'); await p.waitForTimeout(80);
+ok('tap Shift then N → Shaper', await p.evaluate(() => Tools.active === 'shaper' && Laptop.mods.Shift === 0));
+await p.tap('.lp-key[data-k="Alt"]'); await p.tap('.lp-key[data-k="c"]'); await p.waitForTimeout(60);
+ok('Laptop Alt + C → Scissors (Alt-layer tool defaults)', await p.evaluate(() => Tools.active === 'scissors' && Laptop.mods.Alt === 0));
+await p.tap('.lp-key[data-k="Alt"]'); await p.tap('.lp-key[data-k="Shift"]'); await p.tap('.lp-key[data-k="d"]'); await p.waitForTimeout(60);
+ok('Laptop Alt+Shift+D → Linear Dimension', await p.evaluate(() => Tools.active === 'lineardim'));
+ok('every tool has a shortcut', await p.evaluate(() => Object.values(Tools.defs).every(d => d.skey || d.key)));
+await p.evaluate(() => { Tools.setActive('move'); });
 await p.tap('.lp-key[data-k="v"]'); await p.waitForTimeout(80);
 ok('tap V key → Selection tool', await p.evaluate(() => Tools.active === 'move'));
 /* sticky Shift + letter */

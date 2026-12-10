@@ -50,7 +50,7 @@ const Tools = (() => {
     move: { name: 'Move Tool', icon: 'i-move', key: 'V', grp: 'select', hint: 'Drag to move the active layer. With a selection, moves selected pixels.', auto: true, props: [{ k: 'auto', t: 'check', label: 'Auto-select layer', def: true }] },
     direct: { name: 'Direct Selection', icon: 'i-direct', key: 'A', grp: 'select', hint: 'Click a path to edit its anchor points and handles. Drag to move anchors.' },
     object: { name: 'Object Selection', icon: 'i-object', key: 'O', grp: 'select', hint: 'Click or drag over the canvas to select the layer under the pointer.' },
-    groupselect: { name: 'Group Selection', icon: 'i-groupsel', grp: 'select', hint: 'Click to select the whole group · drag to move all its layers together.' },
+    groupselect: { skey: 'Shift+A', name: 'Group Selection', icon: 'i-groupsel', grp: 'select', hint: 'Click to select the whole group · drag to move all its layers together.' },
     magic: { name: 'Magic Wand', icon: 'i-wand', key: 'Y', grp: 'select', hint: 'Click to select a contiguous area of similar colour.', props: [{ k: 'tol', t: 'range', label: 'Tolerance', min: 0, max: 200, def: 40 }, { k: 'contig', t: 'check', label: 'Contiguous', def: true }, { k: 'sample', t: 'select', label: 'Sample', opts: ['Current Layer', 'Composite'], def: 'Current Layer' }] },
     lasso: { name: 'Lasso Tool', icon: 'i-lasso', key: 'Q', grp: 'select', hint: 'Draw a freehand selection. Release to close the loop.', props: [{ k: 'feather', t: 'range', label: 'Feather', min: 0, max: 60, def: 0, unit: 'px' }] },
     polylasso: { name: 'Polygonal Lasso', icon: 'i-polylasso', key: 'Q', grp: 'select', hint: 'Click to add points · click first point or Enter to close · Esc to cancel.' },
@@ -62,8 +62,8 @@ const Tools = (() => {
     brush: { name: 'Brush Tool', icon: 'i-brush', key: 'B', grp: 'draw', cursor: true, hint: 'Paint with the foreground colour. Alt-click to sample colour.', props: 'brush' },
     pencil: { name: 'Pencil Tool', icon: 'i-pencil', key: 'N', grp: 'draw', cursor: true, hint: 'Draw hard-edged freehand lines.', props: 'brush' },
     eraser: { name: 'Eraser Tool', icon: 'i-eraser', skey: 'Shift+E', grp: 'draw', cursor: true, hint: 'Erase pixels from the active layer.', props: 'brush' },
-    scissors: { name: 'Scissors', icon: 'i-scissors', grp: 'draw', cursor: true, hint: 'Click a path to cut it into two paths at that point.' },
-    knife: { name: 'Knife', icon: 'i-knife', grp: 'draw', cursor: true, hint: 'Drag a line to slice straight through shapes.' },
+    scissors: { skey: 'Alt+C', name: 'Scissors', icon: 'i-scissors', grp: 'draw', cursor: true, hint: 'Click a path to cut it into two paths at that point.' },
+    knife: { skey: 'Alt+K', name: 'Knife', icon: 'i-knife', grp: 'draw', cursor: true, hint: 'Drag a line to slice straight through shapes.' },
     bucket: { name: 'Paint Bucket', icon: 'i-bucket', key: 'G', grp: 'draw', hint: 'Click to fill an area with the foreground colour.', props: [{ k: 'tol', t: 'range', label: 'Tolerance', min: 0, max: 200, def: 40 }, { k: 'contig', t: 'check', label: 'Contiguous', def: true }, { k: 'useBg', t: 'check', label: 'Use background colour', def: false }] },
     gradient: { name: 'Gradient Tool', icon: 'i-gradient', key: 'G', grp: 'draw', hint: 'Drag to draw a gradient from foreground to background.', props: [{ k: 'type', t: 'seg', label: 'Type', opts: ['Linear', 'Radial'], def: 'Linear' }, { k: 'reverse', t: 'check', label: 'Reverse colours', def: false }] },
     clone: { name: 'Clone Stamp', icon: 'i-clone', key: 'S', grp: 'draw', cursor: true, hint: 'Alt-click to set the clone source, then paint.', props: 'brush' },
@@ -72,12 +72,12 @@ const Tools = (() => {
     sharpen: { name: 'Sharpen Tool', icon: 'i-sharpen', key: 'R', grp: 'draw', cursor: true, hint: 'Paint to sharpen the area under the brush.', props: 'brush' },
     smudge: { name: 'Smudge Tool', icon: 'i-smudge', key: 'R', grp: 'draw', cursor: true, hint: 'Paint to smear colours as if wet paint.', props: 'brush' },
     warp: { name: 'Warp Tool', icon: 'i-warp', skey: 'Shift+R', grp: 'draw', cursor: true, hint: 'Drag to push pixels in the stroke direction.', props: 'brush' },
-    twirl: { name: 'Twirl Tool', icon: 'i-twirl', grp: 'draw', cursor: true, hint: 'Hold or drag to twirl pixels around the brush.', props: 'brush' },
-    pucker: { name: 'Pucker Tool', icon: 'i-pucker', grp: 'draw', cursor: true, hint: 'Pull pixels toward the brush centre.', props: 'brush' },
-    bloat: { name: 'Bloat Tool', icon: 'i-bloat', grp: 'draw', cursor: true, hint: 'Push pixels away from the brush centre.', props: 'brush' },
-    scallop: { name: 'Scallop Tool', icon: 'i-scallop', grp: 'draw', cursor: true, hint: 'Pull pixels inward in a scalloped pattern.', props: 'brush' },
-    crystallize: { name: 'Crystallize Tool', icon: 'i-crystal', grp: 'draw', cursor: true, hint: 'Push pixels outward into spikes.', props: 'brush' },
-    wrinkle: { name: 'Wrinkle Tool', icon: 'i-wrinkle', grp: 'draw', cursor: true, hint: 'Wrinkle pixels with jagged noise.', props: 'brush' },
+    twirl: { skey: 'Alt+T', name: 'Twirl Tool', icon: 'i-twirl', grp: 'draw', cursor: true, hint: 'Hold or drag to twirl pixels around the brush.', props: 'brush' },
+    pucker: { skey: 'Alt+P', name: 'Pucker Tool', icon: 'i-pucker', grp: 'draw', cursor: true, hint: 'Pull pixels toward the brush centre.', props: 'brush' },
+    bloat: { skey: 'Alt+B', name: 'Bloat Tool', icon: 'i-bloat', grp: 'draw', cursor: true, hint: 'Push pixels away from the brush centre.', props: 'brush' },
+    scallop: { skey: 'Alt+S', name: 'Scallop Tool', icon: 'i-scallop', grp: 'draw', cursor: true, hint: 'Pull pixels inward in a scalloped pattern.', props: 'brush' },
+    crystallize: { skey: 'Alt+Y', name: 'Crystallize Tool', icon: 'i-crystal', grp: 'draw', cursor: true, hint: 'Push pixels outward into spikes.', props: 'brush' },
+    wrinkle: { skey: 'Alt+W', name: 'Wrinkle Tool', icon: 'i-wrinkle', grp: 'draw', cursor: true, hint: 'Wrinkle pixels with jagged noise.', props: 'brush' },
     /* ---- shapes ---- */
     rect: { name: 'Rectangle', icon: 'i-rect', key: 'M', grp: 'shape', hint: 'Drag to draw a rectangle (Shift = square, Alt = from centre).', props: 'shape' },
     ellipse: { name: 'Ellipse', icon: 'i-ellipse', key: 'M', grp: 'shape', hint: 'Drag to draw an ellipse (Shift = circle).', props: 'shape' },
@@ -93,43 +93,43 @@ const Tools = (() => {
     /* ---- colour / view ---- */
     eyedropper: { name: 'Eyedropper', icon: 'i-eyedropper', key: 'I', grp: 'color', hint: 'Click to pick a colour (Alt = background).', props: [{ k: 'src', t: 'select', label: 'Sample', opts: ['Composite', 'Current Layer'], def: 'Composite' }] },
     hand: { name: 'Hand Tool', icon: 'i-hand', key: 'H', grp: 'view', hint: 'Drag to pan the canvas. Space works anywhere.' },
-    printtiling: { name: 'Print Tiling', icon: 'i-tile', grp: 'select', hint: 'Drag to move the print tile grid over the canvas.', props: [{ k: 'page', t: 'select', label: 'Page size', opts: ['A4', 'A3', 'A5', 'Letter'], def: 'A4' }, { k: 'tilegrid', t: 'check', label: 'Show tile grid', def: true }, { k: 'tilenote', t: 'note', label: 'Tiles show how the canvas divides across printed pages. Export is unaffected.' }] },
+    printtiling: { skey: 'Alt+Shift+P', name: 'Print Tiling', icon: 'i-tile', grp: 'select', hint: 'Drag to move the print tile grid over the canvas.', props: [{ k: 'page', t: 'select', label: 'Page size', opts: ['A4', 'A3', 'A5', 'Letter'], def: 'A4' }, { k: 'tilegrid', t: 'check', label: 'Show tile grid', def: true }, { k: 'tilenote', t: 'note', label: 'Tiles show how the canvas divides across printed pages. Export is unaffected.' }] },
     zoom: { name: 'Zoom Tool', icon: 'i-zoom', key: 'Z', grp: 'view', hint: 'Click to zoom in · Alt-click to zoom out.', props: [{ k: 'fit', t: 'btn', label: 'View', btn: 'Fit to screen', act: 'fit' }, { k: 'actual', t: 'btn', label: '', btn: '100%', act: '100' }] },
 
     /* ---- shapes & generators ---- */
-    roundrect: { name: 'Rounded Rectangle', icon: 'i-roundrect', grp: 'shape', hint: 'Drag to draw a rounded rectangle (Shift = square, Alt = from centre).', props: 'shape' },
-    flare: { name: 'Flare Tool', icon: 'i-flare', grp: 'shape', hint: 'Click or drag to place a lens-flare starburst.', props: 'shape' },
-    arc: { name: 'Arc Tool', icon: 'i-arc', grp: 'shape', hint: 'Drag from the centre to draw an arc (Open / Pie / Chord).', props: 'shape' },
-    spiral: { name: 'Spiral Tool', icon: 'i-spiral', grp: 'shape', hint: 'Drag from the centre outward to draw a spiral.', props: 'shape' },
-    grid: { name: 'Rectangular Grid', icon: 'i-grid', grp: 'shape', hint: 'Drag to draw a rectangular grid of rows and columns.', props: 'shape' },
-    polargrid: { name: 'Polar Grid', icon: 'i-polar', grp: 'shape', hint: 'Drag from the centre to draw a polar grid of rings and spokes.', props: 'shape' },
+    roundrect: { skey: 'Alt+M', name: 'Rounded Rectangle', icon: 'i-roundrect', grp: 'shape', hint: 'Drag to draw a rounded rectangle (Shift = square, Alt = from centre).', props: 'shape' },
+    flare: { skey: 'Alt+Shift+L', name: 'Flare Tool', icon: 'i-flare', grp: 'shape', hint: 'Click or drag to place a lens-flare starburst.', props: 'shape' },
+    arc: { skey: 'Alt+A', name: 'Arc Tool', icon: 'i-arc', grp: 'shape', hint: 'Drag from the centre to draw an arc (Open / Pie / Chord).', props: 'shape' },
+    spiral: { skey: 'Alt+I', name: 'Spiral Tool', icon: 'i-spiral', grp: 'shape', hint: 'Drag from the centre outward to draw a spiral.', props: 'shape' },
+    grid: { skey: 'Alt+G', name: 'Rectangular Grid', icon: 'i-grid', grp: 'shape', hint: 'Drag to draw a rectangular grid of rows and columns.', props: 'shape' },
+    polargrid: { skey: 'Alt+Shift+G', name: 'Polar Grid', icon: 'i-polar', grp: 'shape', hint: 'Drag from the centre to draw a polar grid of rings and spokes.', props: 'shape' },
 
     /* ---- path editing ---- */
-    addanchor: { name: 'Add Anchor Point', icon: 'i-addanchor', grp: 'shape', hint: 'Click on a path segment to insert a new anchor point.', props: 'path' },
-    delanchor: { name: 'Delete Anchor Point', icon: 'i-delanchor', grp: 'shape', hint: 'Click an anchor to remove it from the path.', props: 'path' },
+    addanchor: { skey: 'Alt+=', name: 'Add Anchor Point', icon: 'i-addanchor', grp: 'shape', hint: 'Click on a path segment to insert a new anchor point.', props: 'path' },
+    delanchor: { skey: 'Alt+-', name: 'Delete Anchor Point', icon: 'i-delanchor', grp: 'shape', hint: 'Click an anchor to remove it from the path.', props: 'path' },
     anchorpoint: { name: 'Convert Anchor Point', icon: 'i-anchorconv', skey: 'Shift+C', grp: 'shape', hint: 'Click an anchor to toggle it between smooth and corner.', props: 'path' },
-    curvature: { name: 'Curvature Tool', icon: 'i-curvature', grp: 'shape', hint: 'Drag along a path to smooth or sharpen its anchors.', props: 'path' },
-    smooth: { name: 'Smooth Tool', icon: 'i-smooth', grp: 'shape', cursor: true, hint: 'Paint over anchors to relax and smooth the path.', props: 'path' },
-    patheraser: { name: 'Path Eraser', icon: 'i-patheraser', grp: 'shape', cursor: true, hint: 'Click or drag over anchors to erase them from the path.', props: 'path' },
-    join: { name: 'Join Paths', icon: 'i-join', grp: 'shape', hint: 'Join the open ends of two vector paths into one.', props: 'path' },
+    curvature: { skey: 'Alt+U', name: 'Curvature Tool', icon: 'i-curvature', grp: 'shape', hint: 'Drag along a path to smooth or sharpen its anchors.', props: 'path' },
+    smooth: { skey: 'Alt+Shift+S', name: 'Smooth Tool', icon: 'i-smooth', grp: 'shape', cursor: true, hint: 'Paint over anchors to relax and smooth the path.', props: 'path' },
+    patheraser: { skey: 'Alt+Shift+E', name: 'Path Eraser', icon: 'i-patheraser', grp: 'shape', cursor: true, hint: 'Click or drag over anchors to erase them from the path.', props: 'path' },
+    join: { skey: 'Alt+J', name: 'Join Paths', icon: 'i-join', grp: 'shape', hint: 'Join the open ends of two vector paths into one.', props: 'path' },
 
     /* ---- brush extras ---- */
     blobbrush: { name: 'Blob Brush', icon: 'i-blob', skey: 'Shift+B', grp: 'draw', cursor: true, hint: 'Paint solid organic shapes — strokes merge into one vector blob.', props: 'brush' },
 
     /* ---- text ---- */
-    areatype: { name: 'Area Type', icon: 'i-areatype', grp: 'text', hint: 'Drag a box — text wraps inside the area.', props: 'text' },
-    typepath: { name: 'Type on Path', icon: 'i-typepath', grp: 'text', hint: 'Click a path to flow text along it.', props: 'text' },
-    vtypepath: { name: 'Vertical Type on Path', icon: 'i-vtypepath', grp: 'text', hint: 'Click a path to stack upright characters along it.', props: 'text' },
-    vertical: { name: 'Vertical Type', icon: 'i-vertical', grp: 'text', hint: 'Click to add vertical (top-to-bottom) text.', props: 'text' },
-    varea: { name: 'Vertical Area Type', icon: 'i-varea', grp: 'text', hint: 'Drag a box — vertical text flows in columns inside it.', props: 'text' },
+    areatype: { skey: 'Alt+Shift+A', name: 'Area Type', icon: 'i-areatype', grp: 'text', hint: 'Drag a box — text wraps inside the area.', props: 'text' },
+    typepath: { skey: 'Alt+Shift+T', name: 'Type on Path', icon: 'i-typepath', grp: 'text', hint: 'Click a path to flow text along it.', props: 'text' },
+    vtypepath: { skey: 'Alt+Shift+V', name: 'Vertical Type on Path', icon: 'i-vtypepath', grp: 'text', hint: 'Click a path to stack upright characters along it.', props: 'text' },
+    vertical: { skey: 'Shift+V', name: 'Vertical Type', icon: 'i-vertical', grp: 'text', hint: 'Click to add vertical (top-to-bottom) text.', props: 'text' },
+    varea: { skey: 'Alt+Shift+W', name: 'Vertical Area Type', icon: 'i-varea', grp: 'text', hint: 'Drag a box — vertical text flows in columns inside it.', props: 'text' },
 
     /* ---- transform ---- */
     freetransform: { name: 'Free Transform', icon: 'i-freetransform', key: 'E', grp: 'shape', hint: 'Drag the 8 handles to move, scale or rotate. Shift = constrain, Alt = from centre.', props: [{ k: 'ftnote', t: 'note', label: 'Drag corner/edge handles to scale, the centre to move. Shift constrains, Alt scales from centre.' }] },
     rotate: { name: 'Rotate', icon: 'i-rotobj', key: 'R', grp: 'shape', hint: 'Drag around the object to rotate it. Shift = snap 15°.', props: [{ k: 'rotAngle', t: 'range', label: 'Angle', min: -180, max: 180, def: 0, unit: '°' }, { k: 'aprot', t: 'btn', label: '', btn: 'Apply Rotation', act: 'apply-xf' }] },
     scale: { name: 'Scale', icon: 'i-scale', key: 'S', grp: 'shape', hint: 'Drag to scale the object. Shift = keep proportions.', props: [{ k: 'scaleX', t: 'range', label: 'Width %', min: 10, max: 400, def: 100, unit: '%' }, { k: 'scaleY', t: 'range', label: 'Height %', min: 10, max: 400, def: 100, unit: '%' }, { k: 'apscale', t: 'btn', label: '', btn: 'Apply Scale', act: 'apply-xf' }] },
-    reflect: { name: 'Reflect', icon: 'i-reflect', grp: 'shape', hint: 'Drag an axis line to mirror the object across it.', props: [{ k: 'reflectAngle', t: 'range', label: 'Axis Angle', min: 0, max: 360, def: 90, unit: '°' }, { k: 'aprefl', t: 'btn', label: '', btn: 'Apply Reflect', act: 'apply-xf' }] },
-    shear: { name: 'Shear', icon: 'i-shear', grp: 'shape', hint: 'Drag to skew the object horizontally or vertically.', props: [{ k: 'shearX', t: 'range', label: 'Horizontal', min: -45, max: 45, def: 0, unit: '°' }, { k: 'shearY', t: 'range', label: 'Vertical', min: -45, max: 45, def: 0, unit: '°' }, { k: 'apshear', t: 'btn', label: '', btn: 'Apply Shear', act: 'apply-xf' }] },
-    reshape: { name: 'Reshape', icon: 'i-reshape', grp: 'shape', cursor: true, hint: 'Drag near path anchors to push them with a soft falloff.', props: [{ k: 'radius', t: 'range', label: 'Influence Radius', min: 8, max: 300, def: 80, unit: 'px' }] },
+    reflect: { skey: 'Alt+O', name: 'Reflect', icon: 'i-reflect', grp: 'shape', hint: 'Drag an axis line to mirror the object across it.', props: [{ k: 'reflectAngle', t: 'range', label: 'Axis Angle', min: 0, max: 360, def: 90, unit: '°' }, { k: 'aprefl', t: 'btn', label: '', btn: 'Apply Reflect', act: 'apply-xf' }] },
+    shear: { skey: 'Alt+H', name: 'Shear', icon: 'i-shear', grp: 'shape', hint: 'Drag to skew the object horizontally or vertically.', props: [{ k: 'shearX', t: 'range', label: 'Horizontal', min: -45, max: 45, def: 0, unit: '°' }, { k: 'shearY', t: 'range', label: 'Vertical', min: -45, max: 45, def: 0, unit: '°' }, { k: 'apshear', t: 'btn', label: '', btn: 'Apply Shear', act: 'apply-xf' }] },
+    reshape: { skey: 'Alt+R', name: 'Reshape', icon: 'i-reshape', grp: 'shape', cursor: true, hint: 'Drag near path anchors to push them with a soft falloff.', props: [{ k: 'radius', t: 'range', label: 'Influence Radius', min: 8, max: 300, def: 80, unit: 'px' }] },
     width: { name: 'Width Tool', icon: 'i-width', skey: 'Shift+W', grp: 'shape', cursor: true, hint: 'Click a stroke and drag to widen or narrow it at that point.', props: [{ k: 'sw', t: 'range', label: 'Stroke Width', min: 1, max: 60, def: 8, unit: 'px' }] },
 
     /* ---- shape build ---- */
@@ -166,10 +166,10 @@ const Tools = (() => {
     sliceselect: { name: 'Slice Select', icon: 'i-sliceselect', skey: 'Shift+K', grp: 'shape', hint: 'Click a slice to select · drag to move · double-click to rename · Del to remove.', props: [{ k: 'ssnote', t: 'note', label: 'Select and edit slices on the canvas.' }] },
 
     /* ---- colour / gradient ---- */
-    freeformgrad: { name: 'Freeform Gradient', icon: 'i-freeform', grp: 'draw', hint: 'Click a shape to paint multi-stop freeform gradient points.', props: [{ k: 'size', t: 'range', label: 'Stop Radius', min: 20, max: 600, def: 160, unit: 'px' }] },
+    freeformgrad: { skey: 'Shift+G', name: 'Freeform Gradient', icon: 'i-freeform', grp: 'draw', hint: 'Click a shape to paint multi-stop freeform gradient points.', props: [{ k: 'size', t: 'range', label: 'Stop Radius', min: 20, max: 600, def: 160, unit: 'px' }] },
 
     /* ---- measure ---- */
-    measure: { name: 'Measure Tool', icon: 'i-measure', grp: 'color', hint: 'Drag to measure distance, angle and deltas.', props: [{ k: 'units', t: 'seg', label: 'Units', opts: ['px', 'in', 'cm'], def: 'px' }] },
+    measure: { skey: 'Shift+I', name: 'Measure Tool', icon: 'i-measure', grp: 'color', hint: 'Drag to measure distance, angle and deltas.', props: [{ k: 'units', t: 'seg', label: 'Units', opts: ['px', 'in', 'cm'], def: 'px' }] },
 
     /* ---- perspective ---- */
     perspective: { name: 'Perspective Grid', icon: 'i-persp', skey: 'Shift+P', grp: 'shape', hint: 'Drag to set the horizon, then drag to place vanishing points.', props: [{ k: 'horizon', t: 'range', label: 'Horizon', min: 0, max: 100, def: 50, unit: '%' }, { k: 'vp', t: 'seg', label: 'Points', opts: ['1-point', '2-point'], def: '2-point' }, { k: 'planes', t: 'seg', label: 'Planes', opts: ['Both', 'Left', 'Right'], def: 'Both' }] },

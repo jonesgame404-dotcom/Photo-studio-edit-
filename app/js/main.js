@@ -258,6 +258,22 @@ function onKeyDown(e) {
     if (window.UI && UI.exitScreenMode) UI.exitScreenMode();
     return;
   }
+  /* ---- Esc / Enter defaults when no tool consumed them ---- */
+  if (e.key === 'Escape' && !typing && !document.querySelector('#modal-root .overlay')) {
+    e.preventDefault();
+    if (Tools.cancelActive) Tools.cancelActive();
+    if (Tools.editingText && Tools.editingText()) { Tools.setEditingText(null); PAS.Bus.emit('layers'); PAS.Bus.emit('props'); }
+    if (window.Studio && document.body.classList.contains('isolation')) Studio.exitIsolation();
+    else if (PAS.Doc && PAS.Sel.mask) { PAS.Sel.clear(); PAS.History.push('Deselect'); UI.toast('Selection cleared'); }
+    else if (window.Studio && PAS.Doc && PAS.Doc.selIds && PAS.Doc.selIds.length > 1) { Studio.clearSel(); }
+    PAS.markDirty();
+    return;
+  }
+  if (e.key === 'Enter' && !mod && !typing && Tools.editingText && Tools.editingText() && !document.querySelector('#modal-root .overlay')) {
+    e.preventDefault();
+    Tools.setEditingText(null); PAS.Bus.emit('layers'); PAS.Bus.emit('props'); PAS.markDirty(); UI.toast('Text committed', 'ok');
+    return;
+  }
 
   /* ---- shortcuts with modifier ---- */
   if (mod) {
@@ -445,10 +461,10 @@ function boot() {
   PAS.initCanvas(canvas);
   PAS.resizeCanvas();
   Tools.buildRail();
-  buildKeyMap();
   UI.init();
   if (window.Studio) Studio.init();
   for (const mod of ['StudioIO', 'StudioType', 'Studio3D', 'StudioPattern', 'StudioWarp', 'StudioTools2', 'StudioAI']) { try { if (window[mod] && window.Studio) window[mod].init(); } catch (e) { console.error(mod + ' init failed', e); } }
+  buildKeyMap(); /* after module init so tools registered by Studio modules get their keys */
   Tools.setActive('move');
   Tools.syncRail();
   UI.updateStatus();
@@ -458,28 +474,7 @@ function boot() {
 
   addEventListener('keydown', onKeyDown);
   window.rebuildKeyMap = buildKeyMap;
-  /* touch Enter/Cancel: same code path as the physical keys */
-  const fireKey = key => { const ev = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }); document.dispatchEvent(ev); return ev.defaultPrevented; };
-  const touchKey = key => {
-    /* never let the button keep focus — tool key handlers must see the stage as active */
-    if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
-    const openDlg = document.querySelector('#modal-root .overlay');
-    if (fireKey(key) || openDlg) return;
-    /* nothing consumed the key → sensible defaults */
-    if (key === 'Enter') {
-      if (Tools.editingText && Tools.editingText()) { Tools.setEditingText(null); PAS.Bus.emit('layers'); PAS.Bus.emit('props'); PAS.markDirty(); UI.toast('Text committed', 'ok'); return; }
-      if (Tools.strokeActive) return;
-      UI.toast(Tools.defs[Tools.active] ? `${Tools.defs[Tools.active].name}: nothing pending to commit` : 'Nothing to commit');
-    } else {
-      if (Tools.cancelActive) Tools.cancelActive();
-      if (Tools.editingText && Tools.editingText()) { Tools.setEditingText(null); PAS.Bus.emit('layers'); PAS.Bus.emit('props'); }
-      if (window.Studio && document.body.classList.contains('isolation')) Studio.exitIsolation();
-      else if (PAS.Doc && PAS.Sel.mask) { PAS.Sel.clear(); PAS.History.push('Deselect'); UI.toast('Selection cleared'); }
-      else if (window.Studio && PAS.Doc && PAS.Doc.selIds && PAS.Doc.selIds.length > 1) { Studio.clearSel(); PAS.markDirty(); }
-      PAS.markDirty();
-    }
-  };
-  ['touch-enter', 'touch-esc'].forEach(id => { const b = document.getElementById(id); if (!b) return; b.tabIndex = -1; b.addEventListener('pointerdown', e => e.preventDefault()); b.addEventListener('click', () => touchKey(id === 'touch-enter' ? 'Enter' : 'Escape')); });
+  /* Enter / Esc on touch devices come from the Laptop keyboard (js/laptop.js) */
   addEventListener('keyup', onKeyUp);
   addEventListener('resize', () => PAS.resizeCanvas());
   if (window.visualViewport) visualViewport.addEventListener('resize', () => PAS.resizeCanvas());

@@ -87,6 +87,12 @@ const Studio = (() => {
       for (const c of Cmd.list()) {
         if (c.key && c.key === combo && this.custom['cmd:' + c.id] === undefined) { e.preventDefault(); Cmd.run(c.id); return true; }
       }
+      /* default tool keys that use Alt / Ctrl (plain letters and Shift+letter families are handled in main.js) */
+      if (e.altKey || e.ctrlKey || e.metaKey) {
+        for (const [id, d] of Object.entries(T().defs)) {
+          if (d.skey === combo && this.custom['tool:' + id] === undefined) { e.preventDefault(); T().setActive(id); return true; }
+        }
+      }
       return false;
     },
     set(entryKey, combo) { if (combo == null) delete this.custom[entryKey]; else this.custom[entryKey] = combo; save('pas.keys', this.custom); if (window.rebuildKeyMap) window.rebuildKeyMap(); T().syncRail(); U().buildMenubar(); },
