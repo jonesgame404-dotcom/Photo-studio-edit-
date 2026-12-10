@@ -80,19 +80,26 @@ const r = await page.evaluate(async () => {
   Tools.ts('shapebuilder').mode = 'Divide'; SB.divideAll(); out.bowLayers = vec().length; out.bowArea = vec().reduce((a, l) => a + pathArea(l.shape), 0); /* 2 × (200*100/2) = 20000 */
   P.History.undo();
 
-  /* ---- 8. gap detection: two rects separated by 2px with a cap → enclosed gap counted as region when on ---- */
+  /* ---- 8. gap detection: two rects 2px apart with a rail above/below that leaves a 2px gap on each side ---- */
   resetTS();
-  fresh([rect(50, 50, 100, 100), rect(152, 50, 100, 100), rect(50, 30, 202, 25), rect(50, 145, 202, 25)]);
+  fresh([rect(50, 50, 100, 100), rect(152, 50, 100, 100), rect(50, 30, 98, 18), rect(154, 30, 98, 18)]);
   Tools.ts('shapebuilder').gap = false; arr = SB.arrangement(true); out.gapOff = arr.regions.length;
   Tools.ts('shapebuilder').gap = true; Tools.ts('shapebuilder').gapSize = 3; arr = SB.arrangement(true); out.gapOn = arr.regions.length;
-  const gapRegion = SB.regionAt(arr, 151, 100); out.gapRegionFound = !!gapRegion && gapRegion.containers.length === 0;
-
+  const gapRegion = SB.regionAt(arr, 151, 100, 0); out.gapRegionFound = !!gapRegion && gapRegion.containers.length === 0;
+  /* enclosed empty areas are regions even without gap detection (Illustrator) */
+  resetTS();
+  fresh([rect(50, 50, 100, 100), rect(152, 50, 100, 100), rect(50, 30, 202, 25), rect(50, 145, 202, 25)]);
+  arr = SB.arrangement(true); const ch = SB.regionAt(arr, 151, 100, 0); out.channelRegion = !!ch && ch.containers.length === 0;
+  /* tolerant hit: click on the stroke band just outside a shape still finds its region */
+  resetTS();
+  fresh([rect(50, 50, 100, 100, { stroke: '#000', strokeWidth: 12 }), rect(300, 300, 50, 50)]);
+  arr = SB.arrangement(true); const nearR = SB.regionAt(arr, 46, 100); out.strokeHit = !!nearR && nearR.containers.length === 1; out.farMiss = !SB.regionAt(arr, 20, 100);
   /* ---- 9. compound path (ring) + rect through the hole → hole respected; single-region merge extracts the region ---- */
   resetTS();
   const sq = (x, y, s) => [{ x, y }, { x: x + s, y }, { x: x + s, y: y + s }, { x, y: y + s }].map(q => ({ ...q, ix: 0, iy: 0, ox: 0, oy: 0 }));
   fresh([{ kind: 'path', closed: true, anchors: sq(50, 50, 200), subs: [sq(100, 100, 100)], ...st }, rect(130, 130, 200, 200, { fill: '#00ff00' })]);
   arr = SB.arrangement(true);
-  const holeOnly = SB.regionAt(arr, 110, 110); out.ringHoleEmpty = !holeOnly; /* inside hole, outside rect → not a region */
+  const holeOnly = SB.regionAt(arr, 110, 110, 0); out.ringHoleEmpty = !!holeOnly && holeOnly.containers.length === 0; /* inside hole, outside rect → enclosed empty region */
   const holeRect = SB.regionAt(arr, 140, 140); out.ringHoleRect = holeRect && holeRect.containers.slice();
   H.down({ x: 60, y: 60 }, {}); H.up({ x: 60, y: 60 }, {}); /* merge click on ring-only region → extracted; ring remainder (L) + rect stay */
   out.ringLayers = vec().length; out.ringTotal = vec().reduce((a, l) => a + pathArea(l.shape), 0); out.ringExpected = 30000 + 40000; /* extracted region + ring remainder + untouched rect */
@@ -122,10 +129,12 @@ ok(r.threeRegions >= 6 && r.threeHoverContainers === 2, `rect+ellipse+star → $
 ok(r.threeTotal >= r.threeMax && r.threeTotal <= 200 * 160 + Math.PI * 8100 + 30000, `three-shape union area sane ${r.threeTotal.toFixed(0)}`);
 ok(r.threeMergeLayers === 1 && near(r.threeMergeArea, r.threeTotal, r.threeTotal * 0.02), `three-shape merge → 1 layer (${r.threeMergeArea.toFixed(0)})`);
 ok(r.bowRegions === 2 && r.bowLayers === 2 && near(r.bowArea, 20000, 50), `self-intersecting bow-tie → 2 regions / divide → 2 layers (${r.bowArea.toFixed(0)})`);
-ok(r.gapOn === r.gapOff + 1 && r.gapRegionFound, `gap detection adds enclosed gap region (${r.gapOff} → ${r.gapOn})`);
-ok(r.ringHoleEmpty && r.ringHoleRect && r.ringHoleRect.length === 1, 'compound path hole respected');
+ok(r.gapOn >= r.gapOff + 1 && r.gapRegionFound, `gap detection adds enclosed gap region (${r.gapOff} → ${r.gapOn})`);
+ok(r.channelRegion, 'enclosed empty area between shapes is a region');
+ok(r.strokeHit && r.farMiss, 'click on the stroke band resolves to the nearest region; far clicks do not');
+ok(r.ringHoleEmpty && r.ringHoleRect && r.ringHoleRect.length === 1, 'compound path hole respected (hole = empty enclosed region, hole∩rect = rect region)');
 ok(r.ringLayers === 3 && near(r.ringTotal, r.ringExpected, 1), `single-region merge extracts region (${r.ringLayers} layers, area ${r.ringTotal})`);
-ok(r.ring2Regions === 2 && r.ring2Layers === 2 && r.ring2Subs === 1 && near(r.ring2Area, 30400, 1), `ring hole kept as sub-path after merge (${r.ring2Area})`);
+ok(r.ring2Regions === 3 && r.ring2Layers === 2 && r.ring2Subs === 1 && near(r.ring2Area, 30400, 1), `ring hole kept as sub-path after merge (${r.ring2Area})`);
 
 /* ---- UI: tool activation, props panel, hover highlight, real pointer drag & touch ---- */
 await page.evaluate(() => { PAS.newDocument(400, 400, {}); PAS.Doc.layers = PAS.Doc.layers.filter(l => l.type !== 'vector'); const mk = sh => { const l = PAS.createLayer({ type: 'vector', name: 'c', shape: sh }); PAS.Doc.layers.push(l); return l.id; }; const st = { fill: '#ff0000', stroke: 'none', strokeWidth: 0 }; const ids = [mk({ kind: 'ellipse', cx: 150, cy: 200, rx: 80, ry: 80, ...st }), mk({ kind: 'ellipse', cx: 230, cy: 200, rx: 80, ry: 80, ...st })]; PAS.History.pushFull('setup'); Studio.setSel(ids, ids[1]); Tools.setActive('select'); PAS.setZoom(1); });

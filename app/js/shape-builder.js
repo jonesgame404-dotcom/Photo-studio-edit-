@@ -79,7 +79,9 @@
       case 'line': loops.push({ segs: [lineSeg({ x: sh.x1, y: sh.y1 }, { x: sh.x2, y: sh.y2 })], closed: false }); break;
       case 'polygon': case 'star': V().flattenLoops(sh, .4).forEach(lp => polyLoop(lp, true)); break;
       case 'path': {
-        if (sh.anchors && sh.anchors.length >= 2) loops.push({ segs: anchorsToSegs(sh.anchors, !!sh.closed), closed: !!sh.closed });
+        /* an open path that has a fill is painted as if closed → treat it as a closed loop (Illustrator: "consider open filled path as closed") */
+        const asClosed = !!sh.closed || (sh.fill && sh.fill !== 'none' && sh.anchors && sh.anchors.length >= 3);
+        if (sh.anchors && sh.anchors.length >= 2) loops.push({ segs: anchorsToSegs(sh.anchors, asClosed), closed: asClosed });
         (sh.subs || []).forEach(sub => { if (sub && sub.length >= 2) loops.push({ segs: anchorsToSegs(sub, sh.subClosed !== false), closed: sh.subClosed !== false }); });
         break;
       }
@@ -344,21 +346,21 @@
       f.top = f.containers.length ? Math.max(...f.containers) : -1;
       f.sample = tp;
     });
-    const isEnclosed = f => f.hs.every(h => h.twin.faceOf !== undefined && h.twin.faceOf >= 0); /* no edge borders the outside */
+    const isEnclosed = f => f.hs.every(h => h.e.src.bridge || (h.twin.faceOf !== undefined && h.twin.faceOf >= 0)); /* no edge borders the outside (gap bridges count as closed) */
     /* regions: every face that lies in ≥1 shape; with gap detection also enclosed empty faces (unioned across bridge edges) */
     const parent = faces.map((_, i) => i); const find = i => parent[i] === i ? i : (parent[i] = find(parent[i]));
     const sameSet = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
     if (gap > 0) faces.forEach(f => { f.hs.forEach(h => { if (!h.e.src.bridge) return; const g = h.twin.faceOf; if (g >= 0 && sameSet(faces[g].containers, f.containers)) parent[find(f.face)] = find(g); }); });
     const groups = new Map();
     faces.forEach(f => {
-      if (!f.containers.length) { if (!(gap > 0)) return; }
+      if (!f.containers.length && !isEnclosed(f)) return; /* empty faces count only when fully enclosed by paths (e.g. three crossing lines) */
       const root = find(f.face);
       let r = groups.get(root); if (!r) groups.set(root, r = { faces: [], containers: f.containers, top: f.top, area: 0, bbox: { x0: 1e18, y0: 1e18, x1: -1e18, y1: -1e18 }, sample: f.sample });
       r.faces.push(f.face); r.area += Math.abs(f.area) - (f.holes || []).reduce((a, hc) => a + Math.abs(hc.area), 0);
       r.bbox.x0 = Math.min(r.bbox.x0, f.bbox.x0); r.bbox.y0 = Math.min(r.bbox.y0, f.bbox.y0); r.bbox.x1 = Math.max(r.bbox.x1, f.bbox.x1); r.bbox.y1 = Math.max(r.bbox.y1, f.bbox.y1);
     });
     const regions = [];
-    groups.forEach(r => { if (!r.containers.length && !r.faces.every(fi => isEnclosed(faces[fi]) || faces[fi].hs.every(h => h.e.src.bridge || (h.twin.faceOf >= 0)))) return; if (!r.containers.length && r.faces.some(fi => faces[fi].hs.some(h => h.twin.faceOf === undefined || h.twin.faceOf < 0))) return; r.rid = regions.length; r.face = r.faces[0]; regions.push(r); });
+    groups.forEach(r => { if (!r.containers.length && !r.faces.every(fi => isEnclosed(faces[fi]))) return; r.rid = regions.length; r.face = r.faces[0]; regions.push(r); });
     const faceRegion = new Map(); regions.forEach(r => r.faces.forEach(fi => faceRegion.set(fi, r)));
     return { verts, H, faces, regions, faceRegion, shapes, shapeLoops, sign, cycles };
   }
@@ -481,7 +483,7 @@
     if (ls.length < 1) { St.arr = null; St.key = key; return null; }
     try {
       St.arr = build(ls.map((l, i) => ({ shape: l.shape, idx: i })), { gapDetect: !!o.gap, gapSize: o.gapSize });
-      St.arr.layers = ls; St.key = key;
+      St.arr.layers = ls; St.key = key; St.arr.maxStroke = Math.max(0, ...ls.map(l => (l.shape.stroke && l.shape.stroke !== 'none') ? (+l.shape.strokeWidth || 0) : 0));
     } catch (err) { console.error('shape builder', err); St.arr = null; }
     return St.arr;
   }
@@ -496,14 +498,35 @@
     }
     return best;
   }
-  /** region (set of faces) under a document point, or null */
-  function regionAt(arr, x, y) {
-    if (!arr) return null;
-    const f = faceAt(arr, x, y); return f ? arr.faceRegion.get(f.face) : null;
+  /* distance from a point to a closed polyline */
+  function distToPoly(pts, x, y) {
+    let best = Infinity;
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+      const a = pts[j], b = pts[i]; const dx = b.x - a.x, dy = b.y - a.y; const L2 = dx * dx + dy * dy;
+      const t = L2 ? Math.max(0, Math.min(1, ((x - a.x) * dx + (y - a.y) * dy) / L2)) : 0;
+      const d = Math.hypot(a.x + dx * t - x, a.y + dy * t - y); if (d < best) best = d;
+    }
+    return best;
   }
+  /** region (set of faces) under a document point, or null. `tol` (doc px) also accepts
+      clicks on a stroke band / slightly outside a region — nearest region wins */
+  function regionAt(arr, x, y, tol) {
+    if (!arr) return null;
+    const f = faceAt(arr, x, y); if (f) return arr.faceRegion.get(f.face);
+    if (tol == null) tol = Math.max(8 / zoomOf(), (arr.maxStroke || 0) / 2 + 1);
+    if (!(tol > 0)) return null;
+    let best = null, bd = tol;
+    for (const fc of arr.faces) {
+      if (!arr.faceRegion.has(fc.face)) continue;
+      if (x < fc.bbox.x0 - tol || x > fc.bbox.x1 + tol || y < fc.bbox.y0 - tol || y > fc.bbox.y1 + tol) continue;
+      const d = distToPoly(fc.pts, x, y); if (d < bd) { bd = d; best = fc; }
+    }
+    return best ? arr.faceRegion.get(best.face) : null;
+  }
+  const zoomOf = () => (P() && P().View && P().View.zoom) || 1;
   function collectAlong(arr, a, b) {
     const L = Math.hypot(b.x - a.x, b.y - a.y); const step = Math.max(0.75, 2.5 / (P().View.zoom || 1)); const n = Math.max(1, Math.ceil(L / step));
-    for (let i = 0; i <= n; i++) { const r = regionAt(arr, a.x + (b.x - a.x) * i / n, a.y + (b.y - a.y) * i / n); if (r) r.faces.forEach(f => St.sel.add(f)); }
+    for (let i = 0; i <= n; i++) { const r = regionAt(arr, a.x + (b.x - a.x) * i / n, a.y + (b.y - a.y) * i / n, i === n ? undefined : 0); if (r) r.faces.forEach(f => St.sel.add(f)); }
   }
   function currentStyle(arr, firstFace) {
     const o = ts();
@@ -602,7 +625,7 @@
       St.dragging = false;
       const arr = arrangement(); if (!arr) return;
       if (St.sel.size === 0) { const r = regionAt(arr, pt.x, pt.y); if (r) { r.faces.forEach(f => St.sel.add(f)); St.first = r.face; } }
-      if (St.sel.size === 0) { toast('No region under the pointer', 'err'); P().requestRender(); return; }
+      if (St.sel.size === 0) { toast(arr.regions.length ? 'No region under the pointer — click inside a shape or where shapes overlap (regions are outlined while you hover)' : 'No regions found — the selected shapes must be closed (or filled) vector paths', 'err'); P().requestRender(); return; }
       apply(arr, [...St.sel], St.mode, St.first != null ? St.first : [...St.sel][0]);
       St.sel = new Set(); St.path = []; St.hover = null;
       P().requestRender();
