@@ -860,3 +860,6 @@ body.ai-ui #status-sep{order:0}
   #doctabs{padding-left:4px}
 }
 @media (max-width:560px){ .cb-group:nth-of-type(2){display:none} }
+
+/* v1.5 CMYK row — four columns */
+#cp-cmyk{grid-template-columns:repeat(4,1fr)!important}

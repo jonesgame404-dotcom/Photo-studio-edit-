@@ -704,6 +704,7 @@ const VEC = (() => {
     if (f.type === 'linear' || f.type === 'radial') {
       g.fillStyle = makeCanvasGradient(g, f, b);
       g.fill(path);
+      if (f.dither || (P.Settings && P.Settings.gradDither)) ditherOver(g, path, b, f.ditherAmount || 0.035);
       return true;
     }
     if (f.type === 'freeform') {
@@ -731,6 +732,21 @@ const VEC = (() => {
       return true;
     }
     return false;
+  }
+  /* gradient dithering: a tiled blue-ish noise overlay (soft-light-like) clipped to the shape breaks banding */
+  let _ditherTile = null;
+  function ditherTile() {
+    if (_ditherTile) return _ditherTile;
+    const c = P.makeCanvas(64, 64), gg = P.ctx2d(c); const im = gg.createImageData(64, 64); const d = im.data;
+    for (let i = 0; i < d.length; i += 4) { const v = Math.random() < .5 ? 0 : 255; d[i] = d[i + 1] = d[i + 2] = v; d[i + 3] = 255; }
+    gg.putImageData(im, 0, 0); _ditherTile = c; return c;
+  }
+  function ditherOver(g, path, b, amount) {
+    try {
+      g.save(); g.clip(path); g.globalAlpha = Math.max(.01, Math.min(.3, amount)); g.globalCompositeOperation = 'overlay';
+      g.fillStyle = g.createPattern(ditherTile(), 'repeat'); g.fillRect(b.x - 2, b.y - 2, b.w + 4, b.h + 4);
+      g.restore();
+    } catch (e) { g.restore(); }
   }
   /* variable-width stroke — subdivide segments, lerp widths */
   function strokeVar(g, sh) {

@@ -190,9 +190,16 @@ const Tools = (() => {
       { k: 'hardness', t: 'range', label: 'Hardness', min: 0, max: 100, def: 85, unit: '%' },
       { k: 'opacity', t: 'range', label: 'Opacity', min: 1, max: 100, def: 100, unit: '%' },
       { k: 'flow', t: 'range', label: 'Flow', min: 1, max: 100, def: 100, unit: '%' },
-      { k: 'btype', t: 'select', label: 'Brush Type', opts: ['Round', 'Calligraphy', 'Airbrush', 'Marker', 'Spray', 'Texture'], def: 'Round' },
+      { k: 'btype', t: 'select', label: 'Brush Type', opts: ['Round', 'Calligraphy', 'Airbrush', 'Marker', 'Spray', 'Texture', 'Scatter', 'Art', 'Bristle', 'Pattern'], def: 'Round' },
       { k: 'angle', t: 'range', label: 'Angle', min: 0, max: 180, def: 45, unit: '°' },
+      { k: 'spacing', t: 'range', label: 'Spacing', min: 1, max: 200, def: 12, unit: '%' },
       { k: 'smooth', t: 'range', label: 'Smoothing', min: 0, max: 95, def: 60, unit: '%' },
+      { k: 'sizeJitter', t: 'range', label: 'Size Jitter', min: 0, max: 100, def: 0, unit: '%' },
+      { k: 'opacityJitter', t: 'range', label: 'Opacity Jitter', min: 0, max: 100, def: 0, unit: '%' },
+      { k: 'angleJitter', t: 'range', label: 'Angle Jitter', min: 0, max: 180, def: 0, unit: '°' },
+      { k: 'pressureSize', t: 'check', label: 'Pressure → Size (pen)', def: true },
+      { k: 'pressureOpacity', t: 'check', label: 'Pressure → Opacity (pen)', def: false },
+      { k: 'preview', t: 'brushpreview', label: 'Stroke Preview' },
       { k: 'mode', t: 'seg', label: 'Draw Mode', opts: ['Normal', 'Behind', 'Inside'], def: 'Normal' },
       { k: 'lib', t: 'brushlib', label: 'Brush Library' },
       { k: 'colors', t: 'colors', label: 'Colour' },
@@ -348,6 +355,42 @@ const Tools = (() => {
       }
       g.globalAlpha = 1;
       return;
+    }
+    if (type === 'Scatter') {
+      /* a few dabs scattered around the pointer with random size */
+      g.globalAlpha = alpha * .8; g.fillStyle = color;
+      const n = 3;
+      for (let i = 0; i < n; i++) {
+        const a = Math.random() * Math.PI * 2, d = Math.sqrt(Math.random()) * r * 1.4, rr = r * (.15 + Math.random() * .35);
+        g.beginPath(); g.arc(x + Math.cos(a) * d, y + Math.sin(a) * d, rr, 0, Math.PI * 2); g.fill();
+      }
+      g.globalAlpha = 1; return;
+    }
+    if (type === 'Bristle') {
+      /* many thin hairs perpendicular to the stroke direction, slightly irregular */
+      g.save(); g.translate(x, y); g.rotate(ang); g.globalAlpha = alpha * .55; g.strokeStyle = color; g.lineCap = 'round';
+      const hairs = Math.max(5, Math.round(r / 1.6));
+      for (let i = 0; i < hairs; i++) {
+        const off = -r + (2 * r) * (i + .5) / hairs + (Math.random() - .5) * r * .18;
+        g.lineWidth = Math.max(.6, r * .09 * (0.6 + Math.random() * .8));
+        g.beginPath(); g.moveTo(-r * .35, off); g.lineTo(r * .35, off + (Math.random() - .5) * r * .12); g.stroke();
+      }
+      g.restore(); g.globalAlpha = 1; return;
+    }
+    if (type === 'Art') {
+      /* flat ribbon that follows the stroke direction (size already tapered by the stroke engine) */
+      g.save(); g.translate(x, y); g.rotate(ang); g.globalAlpha = alpha; g.fillStyle = color;
+      g.beginPath(); g.ellipse(0, 0, r * .55, r, 0, 0, Math.PI * 2); g.fill();
+      g.restore(); g.globalAlpha = 1; return;
+    }
+    if (type === 'Pattern') {
+      /* repeating motif along the path: circle → diamond → square */
+      stamp._pi = (stamp._pi || 0) + 1; const k = stamp._pi % 3;
+      g.save(); g.translate(x, y); g.rotate(ang); g.globalAlpha = alpha; g.fillStyle = color; g.strokeStyle = color; g.lineWidth = Math.max(1, r * .18);
+      if (k === 0) { g.beginPath(); g.arc(0, 0, r * .8, 0, Math.PI * 2); g.stroke(); }
+      else if (k === 1) { g.beginPath(); g.moveTo(0, -r * .85); g.lineTo(r * .85, 0); g.lineTo(0, r * .85); g.lineTo(-r * .85, 0); g.closePath(); g.fill(); }
+      else g.fillRect(-r * .6, -r * .6, r * 1.2, r * 1.2);
+      g.restore(); g.globalAlpha = 1; return;
     }
     if (type === 'Calligraphy' || type === 'Marker') {
       g.save();
@@ -1013,7 +1056,7 @@ const Tools = (() => {
       const d = drag.crop; if (!d) return;
       if (d.handle) {
         const r = { ...drag.cropStart };
-        const asp = cropState.aspect;
+        const asp = cropAspect();
         let x0 = r.x, y0 = r.y, x1 = r.x + r.w, y1 = r.y + r.h;
         if (d.handle.includes('n')) y0 = pt.y;
         if (d.handle.includes('s')) y1 = pt.y;
@@ -1029,8 +1072,8 @@ const Tools = (() => {
         P.markDirty(); return;
       }
       let x1 = pt.x, y1 = pt.y;
-      if (e && e.shiftKey && cropState.aspect && cropState.aspect !== 'free') {
-        const [aw, ah] = cropState.aspect.split(':').map(Number);
+      if ((e && e.shiftKey || cropAspect() !== 'free') && cropAspect() !== 'free') {
+        const [aw, ah] = cropAspect().split(':').map(Number);
         const w = x1 - d.x0; y1 = d.y0 + w * ah / aw;
       }
       d.x1 = x1; d.y1 = y1;
@@ -1054,6 +1097,7 @@ const Tools = (() => {
     }
   };
   const cropState = { active: false, rect: null, aspect: 'free' };
+  function cropAspect() { const a = (ts('crop').aspect || 'Free'); if (a === 'Free') return cropState.aspect || 'free'; if (a === 'Original') return P.Doc ? `${P.Doc.width}:${P.Doc.height}` : 'free'; return a; }
   function normRect(d) {
     return { x: Math.min(d.x0, d.x1), y: Math.min(d.y0, d.y1), w: Math.abs(d.x1 - d.x0), h: Math.abs(d.y1 - d.y0) };
   }
@@ -1168,8 +1212,9 @@ const Tools = (() => {
     /* smoothing (0–95% from tool settings) */
     const sm = Math.min(.7, ((s.smooth ?? 60) / 100) * .62);
     const sx = last.x + (x - last.x) * (1 - sm), sy = last.y + (y - last.y) * (1 - sm);
-    let spacing = Math.max(1, size * .12);
+    let spacing = Math.max(1, size * ((s.spacing ?? 12) / 100));
     if ((s.btype || 'Round') === 'Airbrush') spacing = Math.max(.5, spacing * .35);
+    stroke.dir = Math.atan2(y - last.y, x - last.x); stroke.len = (stroke.len || 0) + Math.hypot(x - last.x, y - last.y);
     const dist = Math.hypot(x - last.x, y - last.y);
     const n = Math.max(1, Math.ceil(dist / spacing));
     for (let i = 1; i <= n; i++) {
@@ -1182,9 +1227,13 @@ const Tools = (() => {
   function stampOne(x, y) {
     const st = stroke; if (!st) return;
     const s = ts(st.opts.id);
-    const size = Math.max(1, (s.size ?? 46) * (curPressure < 1 ? (.25 + .75 * curPressure) : 1));
+    const pr = curPressure < 1 ? curPressure : 1;
+    const jit = (amt) => 1 - Math.random() * Math.max(0, Math.min(1, amt / 100));
+    let size = Math.max(1, (s.size ?? 46) * ((s.pressureSize !== false && pr < 1) ? (.25 + .75 * pr) : 1) * jit(s.sizeJitter || 0));
     const hard = Math.min(1, Math.max(0, (s.hardness ?? 85) / 100));
-    const flow = (s.flow ?? 100) / 100;
+    let flow = ((s.flow ?? 100) / 100) * ((s.pressureOpacity && pr < 1) ? (.15 + .85 * pr) : 1) * jit(s.opacityJitter || 0);
+    const angJ = (s.angleJitter || 0) ? (Math.random() * 2 - 1) * s.angleJitter : 0;
+    if ((s.btype || 'Round') === 'Art') { const L = st.len || 0; size *= Math.min(1, .25 + .75 * L / Math.max(1, size * 2.5)); } /* art brush: tapered start */
     const id = st.opts.id;
     const g = st.bg;
     if (id === 'eraser') {
@@ -1205,8 +1254,9 @@ const Tools = (() => {
     /* brush & pencil */
     const color = hexA(Colors.fg, 1);
     const bt = s.btype || 'Round';
-    if (id === 'pencil') { stamp(g, x, y, Math.max(1, size), 1, color, flow, bt, s.angle); return; }
-    stamp(g, x, y, size, hard, color, flow, bt, s.angle);
+    const angle = (bt === 'Bristle' || bt === 'Art' || bt === 'Pattern') ? ((st.dir || 0) * 180 / Math.PI + angJ) : ((s.angle ?? 45) + angJ);
+    if (id === 'pencil') { stamp(g, x, y, Math.max(1, size), 1, color, flow, bt, angle); return; }
+    stamp(g, x, y, size, hard, color, flow, bt, angle);
   }
   handlers.brush = paintHandler('brush');
   handlers.pencil = paintHandler('pencil');

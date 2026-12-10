@@ -151,6 +151,12 @@ const UI = (() => {
             <label>S<input type="number" min="0" max="100" data-c="s"></label>
             <label>L<input type="number" min="0" max="100" data-c="l"></label>
           </div>
+          <div class="rgbrow" id="cp-cmyk" title="CMYK (naive conversion)">
+            <label>C<input type="number" min="0" max="100" data-c="c"></label>
+            <label>M<input type="number" min="0" max="100" data-c="m"></label>
+            <label>Y<input type="number" min="0" max="100" data-c="y"></label>
+            <label>K<input type="number" min="0" max="100" data-c="k"></label>
+          </div>
         </div>
         <div class="fld"><span>Recent</span><div class="recent" id="cp-recent"></div></div>
         <div class="fld"><span>Swatches</span><div class="swatch-row" id="cp-sw"></div></div>`;
@@ -208,6 +214,9 @@ const UI = (() => {
         const wctx = wheelC.getContext('2d');
         const rgbIns = [...b.querySelectorAll('#cp-rgb input')];
         const hslIns = [...b.querySelectorAll('#cp-hsl input')];
+        const cmykIns = [...b.querySelectorAll('#cp-cmyk input')];
+        const hexToCmyk = hex => { const { r, g, b: bb } = P.hexToRgb(hex); const k = 1 - Math.max(r, g, bb) / 255; if (k >= 1) return { c: 0, m: 0, y: 0, k: 100 }; return { c: (1 - r / 255 - k) / (1 - k) * 100, m: (1 - g / 255 - k) / (1 - k) * 100, y: (1 - bb / 255 - k) / (1 - k) * 100, k: k * 100 }; };
+        const cmykToHex = (c, m, y, k) => P.rgbToHex(Math.round(255 * (1 - c / 100) * (1 - k / 100)), Math.round(255 * (1 - m / 100) * (1 - k / 100)), Math.round(255 * (1 - y / 100) * (1 - k / 100)));
         function drawWheel() {
           const cx = 56, cy = 56, r = 48;
           wctx.clearRect(0, 0, 112, 112);
@@ -230,6 +239,8 @@ const UI = (() => {
           rgbIns.forEach(i => { i.value = rgb[i.dataset.c]; });
           const hsl = hexToHsl(cur);
           hslIns.forEach(i => { i.value = Math.round(hsl[i.dataset.c]); });
+          const cmyk = hexToCmyk(cur);
+          cmykIns.forEach(i => { if (document.activeElement !== i) i.value = Math.round(cmyk[i.dataset.c]); });
         }
         wheelC.addEventListener('pointerdown', e => {
           const rc = wheelC.getBoundingClientRect();
@@ -244,6 +255,10 @@ const UI = (() => {
         rgbIns.forEach(i => i.oninput = () => {
           const rr = Math.min(255, +rgbIns[0].value || 0), gg = Math.min(255, +rgbIns[1].value || 0), bb = Math.min(255, +rgbIns[2].value || 0);
           setColor(P.rgbToHex(rr, gg, bb));
+        });
+        cmykIns.forEach(i => i.oninput = () => {
+          const v = cmykIns.map(x => Math.max(0, Math.min(100, +x.value || 0)));
+          setColor(cmykToHex(v[0], v[1], v[2], v[3]));
         });
         hslIns.forEach(i => i.oninput = () => {
           const hh = Math.min(360, +hslIns[0].value || 0), ss = Math.min(100, +hslIns[1].value || 0) / 100, ll = Math.min(100, +hslIns[2].value || 0) / 100;
@@ -516,6 +531,14 @@ const UI = (() => {
         wrap.querySelector('#pf-bg').onclick = () => openColorPicker('bg');
         break;
       }
+      case 'brushpreview': {
+        wrap.className = 'fld';
+        wrap.innerHTML = `<span>${p.label}</span><canvas class="brush-preview" width="240" height="64" style="width:100%;height:64px;border-radius:6px;background:#fff"></canvas>`;
+        const cv = wrap.querySelector('canvas');
+        const draw = () => { try { if (window.StudioPro) StudioPro.drawBrushPreview(cv, toolId); } catch (e) { } };
+        draw(); wrap._redraw = draw;
+        break;
+      }
       case 'custom': {
         wrap.className = p.cls || 'fld';
         try { if (typeof p.render === 'function') p.render(wrap, toolId); } catch (err) { console.error(err); }
@@ -717,6 +740,14 @@ const UI = (() => {
         inp.onchange = () => pushHist && pushHist();
         wrap.appendChild(ang);
       }
+      {
+        const dr = document.createElement('label');
+        dr.className = 'row ged-dither';
+        dr.style.cssText = 'gap:6px;align-items:center;font-size:11px;cursor:pointer';
+        dr.innerHTML = `<input type="checkbox"${g.dither || P.Settings.gradDither ? ' checked' : ''}${P.Settings.gradDither ? ' disabled' : ''}><span class="mini-lbl" style="min-width:0">Dither (smooth banding)${P.Settings.gradDither ? ' — on globally (View menu)' : ''}</span>`;
+        dr.querySelector('input').onchange = ev => { const v = get(); v.dither = ev.target.checked; set(v); commit(); pushHist && pushHist(); };
+        wrap.appendChild(dr);
+      }
       const stops = document.createElement('div');
       stops.className = 'gstops';
       (g.type === 'freeform' ? (g.points || []) : (g.stops || [])).forEach((s, i, arr) => {
@@ -789,7 +820,7 @@ const UI = (() => {
         c.type = 'button'; c.className = 'bchip'; c.textContent = p.name;
         c.title = `${p.name} · ${p.size}px · ${p.btype}`;
         c.onclick = () => {
-          ['size', 'hardness', 'btype', 'angle', 'flow', 'smooth'].forEach(k => { if (p[k] !== undefined) st[k] = p[k]; });
+          ['size', 'hardness', 'btype', 'angle', 'flow', 'smooth', 'spacing', 'sizeJitter', 'opacityJitter', 'angleJitter', 'opacity'].forEach(k => { if (p[k] !== undefined) st[k] = p[k]; });
           Tools.saveTS(); Bus.emit('props');
           Bus.emit('toast', `Brush: ${p.name}`);
         };
@@ -801,7 +832,7 @@ const UI = (() => {
       row.querySelector('button').onclick = () => {
         const nm = row.querySelector('input').value.trim() || 'Custom Brush';
         const list = load();
-        list.push({ name: nm, size: st.size, hardness: st.hardness, btype: st.btype, angle: st.angle, flow: st.flow, smooth: st.smooth });
+        list.push({ name: nm, size: st.size, hardness: st.hardness, btype: st.btype, angle: st.angle, flow: st.flow, smooth: st.smooth, spacing: st.spacing, sizeJitter: st.sizeJitter, opacityJitter: st.opacityJitter, angleJitter: st.angleJitter, opacity: st.opacity });
         saveList(list); render();
         Bus.emit('toast', `Saved “${nm}” to the brush library`);
       };
@@ -2510,7 +2541,7 @@ const UI = (() => {
     railCustomize, cycleScreenMode, exitScreenMode, convertToOutlines,
     artboardUI, sliceUI, symbolUI, graphUI, objectSection, gradientEditor,
     xfObj, objBounds, translateObj,
-    addMenu, addMenuItems, buildMenubar, aboutDialog, MENUS
+    addMenu, addMenuItems, allMenus, buildMenubar, aboutDialog, MENUS
   };
 })();
 window.UI = UI;
