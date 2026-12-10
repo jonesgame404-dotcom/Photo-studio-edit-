@@ -459,9 +459,27 @@ function boot() {
   addEventListener('keydown', onKeyDown);
   window.rebuildKeyMap = buildKeyMap;
   /* touch Enter/Cancel: same code path as the physical keys */
-  const fireKey = key => document.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
-  document.getElementById('touch-enter')?.addEventListener('click', () => fireKey('Enter'));
-  document.getElementById('touch-esc')?.addEventListener('click', () => fireKey('Escape'));
+  const fireKey = key => { const ev = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }); document.dispatchEvent(ev); return ev.defaultPrevented; };
+  const touchKey = key => {
+    /* never let the button keep focus — tool key handlers must see the stage as active */
+    if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
+    const openDlg = document.querySelector('#modal-root .overlay');
+    if (fireKey(key) || openDlg) return;
+    /* nothing consumed the key → sensible defaults */
+    if (key === 'Enter') {
+      if (Tools.editingText && Tools.editingText()) { Tools.setEditingText(null); PAS.Bus.emit('layers'); PAS.Bus.emit('props'); PAS.markDirty(); UI.toast('Text committed', 'ok'); return; }
+      if (Tools.strokeActive) return;
+      UI.toast(Tools.defs[Tools.active] ? `${Tools.defs[Tools.active].name}: nothing pending to commit` : 'Nothing to commit');
+    } else {
+      if (Tools.cancelActive) Tools.cancelActive();
+      if (Tools.editingText && Tools.editingText()) { Tools.setEditingText(null); PAS.Bus.emit('layers'); PAS.Bus.emit('props'); }
+      if (window.Studio && document.body.classList.contains('isolation')) Studio.exitIsolation();
+      else if (PAS.Doc && PAS.Sel.mask) { PAS.Sel.clear(); PAS.History.push('Deselect'); UI.toast('Selection cleared'); }
+      else if (window.Studio && PAS.Doc && PAS.Doc.selIds && PAS.Doc.selIds.length > 1) { Studio.clearSel(); PAS.markDirty(); }
+      PAS.markDirty();
+    }
+  };
+  ['touch-enter', 'touch-esc'].forEach(id => { const b = document.getElementById(id); if (!b) return; b.tabIndex = -1; b.addEventListener('pointerdown', e => e.preventDefault()); b.addEventListener('click', () => touchKey(id === 'touch-enter' ? 'Enter' : 'Escape')); });
   addEventListener('keyup', onKeyUp);
   addEventListener('resize', () => PAS.resizeCanvas());
   if (window.visualViewport) visualViewport.addEventListener('resize', () => PAS.resizeCanvas());

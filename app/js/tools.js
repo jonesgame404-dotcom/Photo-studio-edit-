@@ -1791,7 +1791,9 @@ const Tools = (() => {
   /* keyboard */
   function handleKey(e) {
     const h = handlers[active];
-    if (h && h.key && !e.ctrlKey && !e.metaKey && document.activeElement === document.body) {
+    const ae = document.activeElement;
+    const typing = ae && ae !== document.body && (/INPUT|TEXTAREA|SELECT/.test(ae.tagName) || ae.isContentEditable);
+    if (h && h.key && !e.ctrlKey && !e.metaKey && !typing) {
       if (h.key(e)) { e.preventDefault(); return true; }
     }
     return false;
