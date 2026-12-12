@@ -259,7 +259,7 @@
       gid = 'lp' + Math.random().toString(36).slice(2, 8); seq++;
       const n = lpGroups().length + 1;
       d.groups = d.groups || {};
-      grp = d.groups[gid] = { id: gid, name: 'Live Paint ' + n, visible: true, opacity: 1, livePaint: { faces: [], edges: [], gap: clone(toolGap()), n } };
+      grp = d.groups[gid] = { id: gid, name: 'Live Paint Group' + (n > 1 ? ' ' + n : ''), visible: true, opacity: 1, livePaint: { faces: [], edges: [], gap: clone(toolGap()), n } };
     }
     /* members become contiguous at the position of the top-most member (engine groups are contiguous runs) */
     const ids = new Set(ls.map(l => l.id)); members(gid).forEach(l => ids.add(l.id));
@@ -288,7 +288,7 @@
   function release(gids) {
     const d = doc(); if (!d) return false;
     gids = gids || targetGroups(); if (!gids.length) { toast('Select a Live Paint group first', 'err'); return false; }
-    gids.forEach(gid => { const grp = grpOf(gid); if (!grp) return; delete grp.livePaint; grp.name = grp.name.replace(/^Live Paint/, 'Group'); members(gid).forEach(l => P().invalidateLayer(l)); St.cache.delete(gid); });
+    gids.forEach(gid => { const grp = grpOf(gid); if (!grp) return; delete grp.livePaint; grp.name = grp.name.replace(/^Live Paint Group/, 'Group').replace(/^Live Paint/, 'Group'); members(gid).forEach(l => P().invalidateLayer(l)); St.cache.delete(gid); });
     St.sel = []; St.hover = null;
     P().History.pushFull('Release Live Paint'); P().Bus.emit('layers'); P().Bus.emit('props'); P().markDirty();
     toast('Live Paint released — original paths restored');
@@ -331,18 +331,23 @@
     return true;
   }
   /* turn gap-detection bridges into real paths */
-  function closeGaps(gids) {
+  function closeGaps(gids, size) {
     const d = doc(); if (!d) return false;
     gids = gids || targetGroups(); if (!gids.length) { toast('Select a Live Paint group first', 'err'); return false; }
     let n = 0;
     gids.forEach(gid => {
-      const c = ensure(gid, true); if (!c || !c.arr) return;
+      let c;
+      if (size > 0) { /* analyse with the requested gap size regardless of the group's own setting */
+        const ms = geomMembers(gid); if (!ms.length) return;
+        try { const arr = SB().build(ms.map((l, idx) => ({ shape: l.shape, idx })), { gapDetect: true, gapSize: size }); c = { arr }; } catch (e) { return; }
+      } else c = ensure(gid, true);
+      if (!c || !c.arr) return;
       const seen = new Set(); const ms = members(gid); const at = Math.max(...ms.map(l => d.layers.indexOf(l))) + 1;
       const add = [];
       c.arr.H.forEach(h => { if (!h.fwd || !h.e.src || !h.e.src.bridge || seen.has(h.e)) return; seen.add(h.e); const A = c.arr.verts[h.v], B = c.arr.verts[h.w]; if (Math.hypot(B.x - A.x, B.y - A.y) < 1e-6) return; const nl = P().createLayer({ type: 'vector', name: 'Gap ' + (++n), shape: { kind: 'line', x1: A.x, y1: A.y, x2: B.x, y2: B.y, fill: 'none', stroke: 'none', strokeWidth: 0, _lpGap: true } }); nl.groupId = gid; add.push(nl); });
       d.layers.splice(at, 0, ...add); St.cache.delete(gid);
     });
-    if (!n) { toast('No gaps to close (enable gap detection, or the paths already meet)'); return false; }
+    if (!n) { toast(size > 0 ? `No gaps up to ${size} px found — the paths already meet` : 'No gaps to close (enable gap detection, or the paths already meet)'); return false; }
     P().History.pushFull('Close Live Paint Gaps'); P().Bus.emit('layers'); P().markDirty();
     toast(`${n} gap${n === 1 ? '' : 's'} closed with invisible paths`);
     return true;
@@ -590,10 +595,23 @@
       if (h.kind === 'face' && h.c.arr && h.c.arr.regions[h.region.rid] === h.region) { facePath(g, h.c, h.region); g.fillStyle = hexA(col, .12); g.fill('evenodd'); g.lineWidth = hw; g.lineJoin = 'round'; g.strokeStyle = col; g.stroke(); }
       else if (h.kind === 'edge' && h.c.chains[h.chain.idx] === h.chain) { chainPath(g, h.chain); g.lineWidth = hw + 1.5 / z; g.lineCap = 'round'; g.strokeStyle = col; g.stroke(); }
     }
+    /* hint bubble next to the pointer (“Click to fill this region”) */
+    if (h && St.pt && !St.dragging && !St.touch && o.hints !== false && (tool === 'livepaint' || tool === 'liveselect')) {
+      const txt = tool === 'liveselect' ? (h.kind === 'face' ? 'Click to select this region' : 'Click to select this edge') : (h.kind === 'face' ? 'Click to fill this region' : 'Click to paint this edge');
+      const fs = 12 / z, padX = 10 / z, padY = 7 / z; g.font = `600 ${fs}px system-ui, Segoe UI, Roboto, sans-serif`;
+      const w = g.measureText(txt).width + padX * 2, hh = fs + padY * 2, r = 6 / z;
+      const d = doc(); let bx = St.pt.x + 26 / z, by = St.pt.y - hh - 14 / z; let flip = false;
+      if (d && bx + w > d.width + 40 / z) { bx = St.pt.x - w - 26 / z; flip = true; } if (by < -20 / z) by = St.pt.y + 18 / z;
+      g.beginPath(); g.moveTo(bx + r, by); g.lineTo(bx + w - r, by); g.quadraticCurveTo(bx + w, by, bx + w, by + r); g.lineTo(bx + w, by + hh - r); g.quadraticCurveTo(bx + w, by + hh, bx + w - r, by + hh); g.lineTo(bx + r, by + hh); g.quadraticCurveTo(bx, by + hh, bx, by + hh - r); g.lineTo(bx, by + r); g.quadraticCurveTo(bx, by, bx + r, by); g.closePath();
+      g.fillStyle = '#1473e6'; g.fill();
+      /* tail pointing at the cursor */
+      g.beginPath(); if (!flip) { g.moveTo(bx + 2 / z, by + hh - 2 / z); g.lineTo(bx + 14 / z, by + hh); g.lineTo(St.pt.x + 12 / z, St.pt.y - 4 / z); } else { g.moveTo(bx + w - 2 / z, by + hh - 2 / z); g.lineTo(bx + w - 14 / z, by + hh); g.lineTo(St.pt.x - 12 / z, St.pt.y - 4 / z); } g.closePath(); g.fill();
+      g.fillStyle = '#fff'; g.textBaseline = 'middle'; g.textAlign = 'left'; g.fillText(txt, bx + padX, by + hh / 2 + 0.5 / z);
+    }
     /* cursor swatch preview: previous / current / next recent colours */
     if (tool === 'livepaint' && St.pt && !St.touch && o.swatchPreview !== false && (o.fillMode || 'Swatch') === 'Swatch') {
       const list = swatchList(); if (list.length) {
-        const i = St.swatchIdx % list.length; const s = 9 / z, gap = 2 / z; const x = St.pt.x + 14 / z, y = St.pt.y - 22 / z;
+        const i = St.swatchIdx % list.length; const s = 9 / z, gap = 2 / z; const x = St.pt.x + 16 / z, y = St.pt.y + 16 / z;
         [list[(i - 1 + list.length) % list.length], P().Colors.fg, list[(i + 1) % list.length]].forEach((cc, k) => {
           const big = k === 1; const sz = big ? s * 1.4 : s; const yy = big ? y - s * .2 : y;
           g.fillStyle = cc; g.fillRect(x + k * (s + gap) + (big ? -s * .2 : 0), yy, sz, sz); g.lineWidth = 1 / z; g.strokeStyle = 'rgba(0,0,0,.8)'; g.strokeRect(x + k * (s + gap) + (big ? -s * .2 : 0), yy, sz, sz); g.strokeStyle = 'rgba(255,255,255,.9)'; g.strokeRect(x + k * (s + gap) + (big ? -s * .2 : 0) - 1 / z, yy - 1 / z, sz + 2 / z, sz + 2 / z);
@@ -602,6 +620,79 @@
     }
     g.restore();
   }
+
+  /* ================================================================
+     floating “Live Paint” panel (Window › Live Paint / opens with the tool)
+     ================================================================ */
+  const Panel = {
+    el: null, closedByUser: false,
+    swatchCss(v) { if (v == null || v === 'none') return 'repeating-linear-gradient(45deg,#fff 0 4px,#eee 4px 8px),linear-gradient(135deg,transparent 46%,#e02020 46% 54%,transparent 54%)'; if (typeof v === 'string') return v; if (v.type === 'pattern') return 'repeating-conic-gradient(#888 0 25%,#ddd 0 50%) 0 0/8px 8px'; const st = (v.stops || []).map(x => `${x.color} ${Math.round((x.t ?? 0) * 100)}%`).join(','); return v.type === 'radial' ? `radial-gradient(circle,${st})` : `linear-gradient(90deg,${st})`; },
+    build(host, floating) {
+      const o = ts(); const g = toolGap();
+      let body = host; if (!floating) { host.innerHTML = ''; body = document.createElement('div'); body.className = 'lp-dock'; host.appendChild(body); }
+      body.innerHTML = `
+        <label class="lp-row"><span>Gap Detection:</span><select class="lp-gap"><option>Off</option><option>Small</option><option>Medium</option><option>Large</option><option>Custom</option></select></label>
+        <label class="lp-row"><span>Gap Tolerance:</span><span class="lp-num"><input class="lp-tol" type="number" min="0.5" max="40" step="0.5"><em>px</em></span></label>
+        <div class="lp-stack"><button class="lp-btn on lp-close-s">Close Small Gaps</button><button class="lp-btn lp-close-m">Close Medium Gaps</button><button class="lp-btn lp-close-l">Close Large Gaps</button></div>
+        <hr>
+        <div class="lp-row"><span>Fill:</span><span class="lp-swwrap"><button class="lp-sw lp-fill" title="Pick the fill colour"></button><select class="lp-fillmode"><option>Swatch</option><option>Colour</option><option>Gradient</option><option>Pattern</option><option>None</option></select></span></div>
+        <div class="lp-row"><span>Stroke:</span><span class="lp-swwrap"><button class="lp-sw lp-stroke" title="Pick the stroke colour"></button><select class="lp-strokemode"><option>Swatch</option><option>Colour</option><option>None</option></select><span class="lp-num"><input class="lp-sww" type="number" min="0.5" max="40" step="0.5" title="Stroke width"><em>px</em></span></span></div>
+        <label class="lp-chk"><input type="checkbox" class="lp-hl"><span>Highlight Regions</span></label>
+        <div class="lp-btns"><button class="lp-btn lp-create">Create</button><button class="lp-btn lp-edit">Edit</button><button class="lp-btn lp-release">Release</button></div>
+        <button class="lp-btn wide lp-expand">Expand</button>`;
+      const q = sel => body.querySelector(sel);
+      q('.lp-gap').value = o.gapMode || 'Off'; q('.lp-tol').value = g.size || (GAP[o.gapMode] ?? 0) || 0;
+      q('.lp-fillmode').value = o.fillMode || 'Swatch'; q('.lp-strokemode').value = o.strokeMode || 'Swatch'; q('.lp-sww').value = +o.strokeWidth || 1;
+      q('.lp-hl').checked = o.highlight !== false;
+      const f = currentFill(), st = currentStroke();
+      q('.lp-fill').style.background = this.swatchCss(f); q('.lp-stroke').style.background = this.swatchCss(st ? st.color : null);
+      const commit = () => { T().saveTS(); P().Bus.emit('props'); if (U().renderProps && T().active === 'livepaint') U().renderProps(); P().requestRender(); };
+      q('.lp-gap').onchange = e => { o.gapMode = e.target.value; q('.lp-tol').value = toolGap().size || 0; commit(); };
+      q('.lp-tol').onchange = e => { const v = Math.max(0.5, Math.min(40, +e.target.value || 0.5)); o.gapMode = 'Custom'; o.gapSize = v; q('.lp-gap').value = 'Custom'; e.target.value = v; commit(); };
+      q('.lp-close-s').onclick = () => closeGaps(null, GAP.Small); q('.lp-close-m').onclick = () => closeGaps(null, GAP.Medium); q('.lp-close-l').onclick = () => closeGaps(null, GAP.Large);
+      q('.lp-fill').onclick = () => { if ((o.fillMode || 'Swatch') !== 'Swatch') { o.fillMode = 'Swatch'; commit(); } U().openColorPicker('fg'); };
+      q('.lp-stroke').onclick = () => { if (o.strokeMode === 'None') { o.strokeMode = 'Swatch'; commit(); } U().openColorPicker('bg'); };
+      q('.lp-fillmode').onchange = e => { o.fillMode = e.target.value; commit(); };
+      q('.lp-strokemode').onchange = e => { o.strokeMode = e.target.value; commit(); };
+      q('.lp-sww').onchange = e => { o.strokeWidth = Math.max(0.5, +e.target.value || 1); commit(); };
+      q('.lp-hl').onchange = e => { o.highlight = e.target.checked; commit(); };
+      q('.lp-create').onclick = () => { const v = selVecs(); if (!v.length) return toast('Select the paths that should form the Live Paint group, then press Create', 'err'); makeGroup(v); };
+      q('.lp-edit').onclick = () => { const gids = targetGroups(); if (!gids.length) return toast('Select a Live Paint group to edit', 'err'); const ms = gids.flatMap(members); if (S() && S().setSel) S().setSel(ms.map(l => l.id), ms[ms.length - 1].id); T().setActive('liveselect'); toast('Live Paint Selection: click faces or edges, then pick a colour — Shift+L / K switch tools'); };
+      q('.lp-release').onclick = () => release(); q('.lp-expand').onclick = () => expand();
+    },
+    open(force) {
+      if (!force && (this.closedByUser || window.innerWidth < 900)) return; /* phones / tablets use the tool options panel unless asked */
+      if (force) this.closedByUser = false;
+      if (this.el) { this.el.style.display = ''; this.refresh(); return; }
+      const host = document.getElementById('workspace') || document.body;
+      const el = this.el = document.createElement('div'); el.id = 'lp-panel'; el.className = 'lp-panel';
+      el.innerHTML = `<header><span>Live Paint</span><span class="lp-hbtns"><button class="lp-dockbtn" title="Show in the dock panel">▢</button><button class="lp-x" title="Close">✕</button></span></header><div class="lp-body"></div>`;
+      host.appendChild(el);
+      this.build(el.querySelector('.lp-body'), true);
+      el.querySelector('.lp-x').onclick = () => this.close(true);
+      el.querySelector('.lp-dockbtn').onclick = () => { this.close(true); if (S() && S().showPanel) S().showPanel('livepaint'); };
+      /* position: remembered, else top-right of the stage */
+      let pos = null; try { pos = JSON.parse(localStorage.getItem('pas.lpPanel') || 'null'); } catch (e) { }
+      const hr = host.getBoundingClientRect();
+      const w = Math.min(330, hr.width - 16);
+      el.style.width = w + 'px';
+      const stg = document.getElementById('stage'); const sr = stg ? stg.getBoundingClientRect() : hr;
+      const defLeft = Math.max(8, Math.min(hr.width - w - 8, sr.right - hr.left - w - 14)), defTop = Math.max(8, sr.top - hr.top + 10);
+      const left = pos && pos.left != null ? Math.min(Math.max(0, pos.left), hr.width - 60) : defLeft, top = pos && pos.top != null ? Math.min(Math.max(0, pos.top), hr.height - 40) : defTop;
+      el.style.left = left + 'px'; el.style.top = top + 'px';
+      /* drag by the header */
+      const hd = el.querySelector('header'); let drag = null;
+      hd.addEventListener('pointerdown', e => { if (e.target.closest('button')) return; drag = { x: e.clientX - el.offsetLeft, y: e.clientY - el.offsetTop }; hd.setPointerCapture(e.pointerId); e.preventDefault(); });
+      hd.addEventListener('pointermove', e => { if (!drag) return; const r = host.getBoundingClientRect(); el.style.left = Math.min(Math.max(0, e.clientX - drag.x), r.width - 60) + 'px'; el.style.top = Math.min(Math.max(0, e.clientY - drag.y), r.height - 40) + 'px'; });
+      const end = () => { if (!drag) return; drag = null; try { localStorage.setItem('pas.lpPanel', JSON.stringify({ left: el.offsetLeft, top: el.offsetTop })); } catch (e) { } };
+      hd.addEventListener('pointerup', end); hd.addEventListener('pointercancel', end);
+    },
+    close(byUser) { if (this.el) this.el.style.display = 'none'; if (byUser) this.closedByUser = true; },
+    isOpen() { return !!this.el && this.el.style.display !== 'none'; },
+    refresh() { if (!this.isOpen() || this._busy) return; this._busy = true; try { if (document.activeElement && this.el.contains(document.activeElement) && /INPUT|SELECT/.test(document.activeElement.tagName)) return; this.build(this.el.querySelector('.lp-body'), true); } finally { this._busy = false; } }
+  };
+  /* dockable version (Window › Live Paint) — registered before Studio.init() reads the list */
+  (window.__studioPanels = window.__studioPanels || []).push(['livepaint', 'Live Paint', body => Panel.build(body, false), 'Object']);
 
   /* ================================================================
      tool registration
@@ -633,6 +724,8 @@
         { k: 'highlightColor', t: 'color', label: 'Highlight colour', def: '#ff3b30' },
         { k: 'highlightWidth', t: 'range', label: 'Highlight width', min: 1, max: 8, def: 3, unit: 'px' },
         { k: 'swatchPreview', t: 'check', label: 'Cursor swatch preview', def: true },
+        { k: 'hints', t: 'check', label: 'Show “Click to fill” hint', def: true },
+        { k: 'panel', t: 'btn', label: 'Panel', btn: 'Live Paint Panel', fn: () => Panel.open(true) },
         { k: 'make', t: 'btn', label: 'Group', btn: 'Make Live Paint', fn: () => makeGroup(selVecs()) },
         { k: 'rel', t: 'btn', label: '', btn: 'Release', fn: () => release() },
         { k: 'exp', t: 'btn', label: '', btn: 'Expand', fn: () => expand() },
@@ -659,7 +752,8 @@
     const Bus = P().Bus;
     ['layers', 'history', 'doc'].forEach(ev => Bus.on(ev, () => { St.cache.forEach(c => { c.renderKey = ''; }); if (ev === 'doc') { St.cache.clear(); St.sel = []; St.hover = null; } }));
     Bus.on('props', () => { if (T().active === 'livepaint' || T().active === 'liveselect') applyGapToGroups(); });
-    Bus.on('tool', () => { St.hover = null; St.pt = null; St.swatches = null; if (T().active === 'livepaint') { const g = toolGap(); St.gapKey = g.mode + ':' + g.size; } });
+    Bus.on('tool', () => { St.hover = null; St.pt = null; St.swatches = null; if (T().active === 'livepaint') { const g = toolGap(); St.gapKey = g.mode + ':' + g.size; Panel.open(false); } else if (T().active !== 'liveselect' && Panel.isOpen() && !Panel.el.matches(':hover')) { /* keep it: Illustrator panels stay where you put them */ } });
+    ['props', 'colors', 'layers', 'history'].forEach(ev => Bus.on(ev, () => Panel.refresh()));
     /* recolour the live paint selection when the Fill / Stroke swatch changes */
     Bus.on('colors', () => {
       if (T().active !== 'liveselect' || !St.sel.length || St._applying) return;
@@ -677,6 +771,8 @@
       S().Cmd.add('obj.livePaintExpand', 'Live Paint › Expand', () => expand(), { group: 'Object' });
       S().Cmd.add('obj.livePaintGaps', 'Live Paint › Gap Options…', () => { T().setActive('livepaint'); if (U().renderProps) U().renderProps(); toast('Gap detection: choose Off / Small / Medium / Large / Custom in the tool options'); return true; }, { group: 'Object' });
       S().Cmd.add('obj.livePaintCloseGaps', 'Live Paint › Close Gaps with Paths', () => closeGaps(), { group: 'Object' });
+      S().Cmd.add('win.livePaintFloat', 'Live Paint Panel (floating)', () => { Panel.open(true); return true; }, { group: 'Window', needsDoc: false, noRecord: true });
+      if (U().addMenuItems) { try { U().addMenuItems('Window', [['Live Paint Panel (floating)', '', () => Panel.open(true)]]); if (U().buildMenubar) U().buildMenubar(); } catch (e) { } }
     }
     if (window.rebuildKeyMap) window.rebuildKeyMap();
   }
@@ -684,6 +780,6 @@
 
   window.LivePaint = {
     render: renderGroup, ensure, make: makeGroup, release, expand, closeGaps, hitAt, faceFill, edgeStroke, currentFill, currentStroke,
-    setFacePaint, setEdgePaint, groups: lpGroups, groupOf: grpOf, members, state: St, distToPolyline, buildChains
+    setFacePaint, setEdgePaint, groups: lpGroups, groupOf: grpOf, members, state: St, distToPolyline, buildChains, panel: Panel
   };
 })();

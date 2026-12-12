@@ -49,7 +49,7 @@ let g = await lp();
 ok(g.length === 1 && g[0].regions === 3 && g[0].chains === 4, `first click on selected paths makes a Live Paint group: 3 regions, 4 edges (${JSON.stringify(g)})`);
 let c = await pxs([[100, 200], [250, 200], [400, 200]]);
 ok(c[1] === '#0000ff' && c[0] === '#ff0000' && c[2] === '#00ff00', `lens filled with the Fill swatch, other faces keep artwork colours (${c})`);
-ok(t.some(m => /Live Paint 1/.test(m)), 'make toast reports paths / regions / edges');
+ok(t.some(m => /Live Paint Group: 2 paths, 3 regions, 4 edges/.test(m)), 'make toast reports paths / regions / edges (' + t.join(' | ') + ')');
 let h = await hist();
 ok(/Live Paint/.test(h.label || ''), 'history entry created (' + h.label + ')');
 /* hover highlight */
@@ -265,6 +265,71 @@ await mkDoc(300, 300); await addShapes([{ kind: 'path', closed: true, fill: '#f0
 await selAll(); await toasts(); await clickDoc(10, 10); t = await toasts();
 ok(true, 'degenerate paths do not crash (' + t.join(' | ') + ')');
 ok(errors.length === 0, 'no page errors (' + errors.slice(0, 3).join(' | ') + ')');
+
+/* ---------- 14 · floating Live Paint panel (v1.6.1) ---------- */
+await mkDoc(700, 600);
+await addShapes([{ kind: 'ellipse', cx: 350, cy: 220, rx: 150, ry: 150, fill: '#1473ff', ...BLK }, { kind: 'ellipse', cx: 270, cy: 360, rx: 150, ry: 150, fill: '#ffd400', ...BLK }, { kind: 'ellipse', cx: 430, cy: 360, rx: 150, ry: 150, fill: '#ff1493', ...BLK }]);
+await selAll(); await page.evaluate(() => { Tools.setActive('move'); LivePaint.panel.closedByUser = false; });
+await page.keyboard.press('k'); await page.waitForTimeout(100);
+const pnl = await page.evaluate(() => { const el = document.getElementById('lp-panel'); if (!el) return null; const r = el.getBoundingClientRect(); const q = s => el.querySelector(s); return { open: LivePaint.panel.isOpen(), w: r.width, title: el.querySelector('header span').textContent, controls: ['.lp-gap', '.lp-tol', '.lp-close-s', '.lp-close-m', '.lp-close-l', '.lp-fill', '.lp-fillmode', '.lp-stroke', '.lp-strokemode', '.lp-sww', '.lp-hl', '.lp-create', '.lp-edit', '.lp-release', '.lp-expand', '.lp-x', '.lp-dockbtn'].every(c => !!q(c)), labels: [...el.querySelectorAll('.lp-btn')].map(b => b.textContent) }; });
+ok(pnl && pnl.open && pnl.title === 'Live Paint' && pnl.controls, 'floating “Live Paint” panel opens with the tool and has every control (' + JSON.stringify(pnl && pnl.labels) + ')');
+await page.click('#lp-panel .lp-create'); await page.waitForTimeout(100); g = await lp();
+ok(g.length === 1 && g[0].name === 'Live Paint Group' && g[0].regions === 7, `panel Create → “Live Paint Group” with 7 regions (${JSON.stringify(g[0])})`);
+await page.selectOption('#lp-panel .lp-gap', 'Medium'); await page.waitForTimeout(80); g = await lp();
+let tol = await page.$eval('#lp-panel .lp-tol', e => e.value);
+ok(g[0].gap.mode === 'Medium' && tol === '6', `panel Gap Detection select → group gap Medium, tolerance shows 6 px (${tol})`);
+await page.fill('#lp-panel .lp-tol', '2.5'); await page.$eval('#lp-panel .lp-tol', e => e.dispatchEvent(new Event('change'))); await page.waitForTimeout(80); g = await lp();
+ok(g[0].gap.mode === 'Custom' && g[0].gap.size === 2.5, 'panel Gap Tolerance → Custom 2.5 px (' + JSON.stringify(g[0].gap) + ')');
+await page.selectOption('#lp-panel .lp-fillmode', 'Colour'); let fm = await page.evaluate(() => Tools.ts('livepaint').fillMode); ok(fm === 'Colour', 'panel Fill dropdown sets the fill source');
+await page.selectOption('#lp-panel .lp-fillmode', 'Swatch');
+await page.selectOption('#lp-panel .lp-strokemode', 'None'); await page.waitForTimeout(80); await page.$eval('#lp-panel .lp-sww', e => { e.value = '7'; e.dispatchEvent(new Event('change')); });
+let sm = await page.evaluate(() => [Tools.ts('livepaint').strokeMode, Tools.ts('livepaint').strokeWidth]); ok(sm[0] === 'None' && sm[1] === 7, 'panel Stroke dropdown + width work (' + sm + ')');
+await page.selectOption('#lp-panel .lp-strokemode', 'Swatch');
+await page.uncheck('#lp-panel .lp-hl'); let hl = await page.evaluate(() => Tools.ts('livepaint').highlight); ok(hl === false, 'panel Highlight Regions checkbox toggles the highlight');
+await page.check('#lp-panel .lp-hl');
+await setFg('#00c853'); await clickDoc(300, 290); c = await pxs([[300, 290]]); ok(c[0] === '#00c853', 'painting still works while the panel is open (' + c[0] + ')');
+await page.evaluate(() => PAS.setFg('#ff6d00'));
+const swc = await page.$eval('#lp-panel .lp-fill', e => getComputedStyle(e).backgroundColor); ok(swc === 'rgb(255, 109, 0)', 'panel Fill swatch mirrors the Fill square (' + swc + ')');
+await page.click('#lp-panel .lp-fill'); await page.waitForTimeout(100);
+const picker = await page.evaluate(() => !!document.querySelector('#modal-root .dialog, #modal-root .overlay, .cp, #cp')); ok(picker, 'clicking the Fill swatch opens the colour picker');
+await page.keyboard.press('Escape'); await page.waitForTimeout(100);
+/* hint bubble */
+await hoverDoc(200, 470);
+const bubble = await page.evaluate(() => { const v = document.getElementById('view'); const g = v.getContext('2d'); const a = PAS.docToScreen(200 + 60, 470 - 24); const dpr = PAS.viewDpr; const d = g.getImageData(Math.round(a.x * dpr), Math.round(a.y * dpr) - 4, 40, 8).data; let n = 0; for (let i = 0; i < d.length; i += 4) if (d[i] < 60 && d[i + 1] > 90 && d[i + 1] < 140 && d[i + 2] > 200) n++; return n; });
+ok(bubble > 0, '“Click to fill this region” hint bubble is drawn next to the pointer (' + bubble + ' px)');
+await setTS({ hints: false }); await hoverDoc(202, 470);
+const bubble2 = await page.evaluate(() => { const v = document.getElementById('view'); const g = v.getContext('2d'); const a = PAS.docToScreen(200 + 60, 470 - 24); const dpr = PAS.viewDpr; const d = g.getImageData(Math.round(a.x * dpr), Math.round(a.y * dpr) - 4, 40, 8).data; let n = 0; for (let i = 0; i < d.length; i += 4) if (d[i] < 60 && d[i + 1] > 90 && d[i + 1] < 140 && d[i + 2] > 200) n++; return n; });
+ok(bubble2 === 0, 'hint option off hides the bubble'); await setTS({ hints: true });
+/* drag the panel by its header */
+const hb = await page.$eval('#lp-panel header', e => { const r = e.getBoundingClientRect(); return { x: r.left + 40, y: r.top + r.height / 2 }; });
+await page.mouse.move(hb.x, hb.y); await page.mouse.down(); await page.mouse.move(hb.x - 200, hb.y + 120, { steps: 8 }); await page.mouse.up();
+const hb2 = await page.$eval('#lp-panel header', e => { const r = e.getBoundingClientRect(); return { x: r.left + 40, y: r.top + r.height / 2 }; });
+ok(Math.abs(hb2.x - (hb.x - 200)) < 4 && Math.abs(hb2.y - (hb.y + 120)) < 4, `panel drags by its header (${Math.round(hb.x)},${Math.round(hb.y)} → ${Math.round(hb2.x)},${Math.round(hb2.y)})`);
+/* Edit / Release / Expand buttons */
+await page.click('#lp-panel .lp-edit'); await page.waitForTimeout(80); ok((await tool()) === 'liveselect', 'panel Edit switches to the Live Paint Selection tool');
+await page.click('#lp-panel .lp-release'); await page.waitForTimeout(80); g = await lp(); ok(g.length === 0, 'panel Release releases the group');
+await undo(); await page.click('#lp-panel .lp-expand'); await page.waitForTimeout(120);
+const exp2 = await page.evaluate(() => ({ lp: LivePaint.groups().length, faces: PAS.Doc.layers.filter(l => /^Face/.test(l.name)).length })); ok(exp2.lp === 0 && exp2.faces >= 6, `panel Expand → ${exp2.faces} face paths`);
+await undo();
+/* close gaps buttons */
+await mkDoc(400, 400);
+await addShapes([{ kind: 'path', closed: false, fill: 'none', stroke: '#000', strokeWidth: 2, anchors: [{ x: 300, y: 97 }, { x: 100, y: 100 }, { x: 100, y: 300 }, { x: 300, y: 300 }, { x: 300, y: 103 }] }]);
+await selAll(); await page.keyboard.press('k'); await page.evaluate(() => { Tools.ts('livepaint').gapMode = 'Off'; Tools.saveTS(); LivePaint.make(Studio.selLayers()); });
+await toasts(); await page.click('#lp-panel .lp-close-s'); await page.waitForTimeout(80); t = await toasts(); g = await lp();
+ok(/No gaps up to 3 px/.test(t.join()) && g[0].regions === 0, 'Close Small Gaps: a 6-px gap is left alone (' + t.join(' | ') + ')');
+await page.click('#lp-panel .lp-close-m'); await page.waitForTimeout(80); t = await toasts(); g = await lp();
+ok(/closed with invisible path/.test(t.join()) && g[0].regions === 1, 'Close Medium Gaps bridges it with a real path → 1 region (gap detection still Off)');
+await undo(); g = await lp(); ok(g[0].regions === 0, 'Close Gaps is undoable');
+await page.click('#lp-panel .lp-close-l'); await page.waitForTimeout(80); g = await lp(); ok(g[0].regions === 1, 'Close Large Gaps works too');
+/* dock & close */
+await page.click('#lp-panel .lp-dockbtn'); await page.waitForTimeout(120);
+const dock = await page.evaluate(() => ({ floatOpen: LivePaint.panel.isOpen(), dockHas: !!document.querySelector('#dock-body .lp-create') }));
+ok(!dock.floatOpen && dock.dockHas, 'dock button moves the panel into the dock (Window › Live Paint)');
+await page.evaluate(() => Studio.Cmd.run('win.livePaintFloat')); await page.waitForTimeout(80); ok(await page.evaluate(() => LivePaint.panel.isOpen()), 'Window › Live Paint Panel (floating) re-opens it');
+await page.click('#lp-panel .lp-x'); ok(!(await page.evaluate(() => LivePaint.panel.isOpen())), '✕ closes the panel');
+await page.evaluate(() => Tools.setActive('move')); await page.keyboard.press('k'); await page.waitForTimeout(80);
+ok(!(await page.evaluate(() => LivePaint.panel.isOpen())), 'a panel closed by the user stays closed when the tool is re-activated');
+ok(errors.length === 0, 'no page errors after panel tests (' + errors.slice(0, 3).join(' | ') + ')');
 
 console.log(`\n${fail ? 'FAIL' : 'PASS'} probe-livepaint ${pass}/${pass + fail}`);
 await b.close(); process.exit(fail ? 1 : 0);
