@@ -299,11 +299,12 @@
       A[4] * B[0] + A[5] * B[2] + B[4], A[4] * B[1] + A[5] * B[3] + B[5]
     ];
   }
-  function about(ox, oy, M) { return mul(mul(matT(ox, oy), M), matT(-ox, -oy)); }
+  /* mul(A,B) applies A first, then B — so move the origin to (0,0) first, transform, move back */
+  function about(ox, oy, M) { return mul(mul(matT(-ox, -oy), M), matT(ox, oy)); }
   function reflectMat(x0, y0, x1, y1) {
     const ang = Math.atan2(y1 - y0, x1 - x0);
     /* T(p0) · R(a) · S(1,-1) · R(-a) · T(-p0) */
-    return mul(mul(matT(x0, y0), matR(ang)), mul(matS(1, -1), mul(matR(-ang), matT(-x0, -y0))));
+    return mul(mul(matT(-x0, -y0), matR(-ang)), mul(matS(1, -1), mul(matR(ang), matT(x0, y0))));
   }
   function startXF(mode, pt, e) {
     const l = P.activeLayer();
@@ -319,27 +320,43 @@
   function xfMatrix(pt, e) {
     const x = st.xf; if (!x) return null;
     const dx = pt.x - x.start.x, dy = pt.y - x.start.y;
-    const b = x.b0, cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+    const b = x.b0;
+    /* Illustrator-style reference point: click (no drag) with the tool sets it; defaults to the object centre */
+    const ref = (st.ref && st.ref.lid === x.l.id) ? st.ref : null;
+    const cx = ref ? ref.x : b.x + b.w / 2, cy = ref ? ref.y : b.y + b.h / 2;
     const alt = (e && e.altKey) || x.alt, shift = e && e.shiftKey;
     if (x.mode === 'move') return matT(dx, dy);
     if (x.mode === 'rotate') {
       let a = Math.atan2(pt.y - cy, pt.x - cx) - Math.atan2(x.start.y - cy, x.start.x - cx);
-      if (shift) a = Math.round(a / (PI / 12)) * (PI / 12);
+      if (shift) a = Math.round(a / (PI / 4)) * (PI / 4); /* Shift = 45° increments */
       return about(cx, cy, matR(a));
     }
     if (x.mode === 'scale') {
-      let sx = 1 + dx / 220, sy = 1 + dy / 220;
-      if (shift) { const u = (sx + sy) / 2; sx = sy = u; }
+      let sx, sy;
+      const rx0 = x.start.x - cx, ry0 = x.start.y - cy, d0 = Math.hypot(rx0, ry0);
+      if (ref && d0 > 12) {
+        /* distance-ratio scaling about the reference point (Illustrator) */
+        const f = Math.hypot(pt.x - cx, pt.y - cy) / d0;
+        sx = Math.abs(rx0) > 6 ? (pt.x - cx) / rx0 : f; sy = Math.abs(ry0) > 6 ? (pt.y - cy) / ry0 : f;
+        if (shift) { if (Math.abs(dx) > 2 * Math.abs(dy)) sy = 1; else if (Math.abs(dy) > 2 * Math.abs(dx)) sx = 1; else sx = sy = f; }
+      } else {
+        sx = 1 + dx / 220; sy = 1 + dy / 220;
+        if (shift) { if (Math.abs(dx) > 2 * Math.abs(dy)) sy = 1; else if (Math.abs(dy) > 2 * Math.abs(dx)) sx = 1; else { const u = (sx + sy) / 2; sx = sy = u; } }
+      }
       sx = Math.max(0.02, sx); sy = Math.max(0.02, sy);
-      const ox = alt ? cx : b.x, oy = alt ? cy : b.y;
+      const ox = ref ? cx : (alt ? cx : b.x), oy = ref ? cy : (alt ? cy : b.y);
       return about(ox, oy, matS(sx, sy));
     }
     if (x.mode === 'reflect') {
-      const p1 = pt;
-      return reflectMat(x.start.x, x.start.y, p1.x, p1.y);
+      /* axis runs through the reference point and the pointer; Shift snaps to 45° */
+      let ax = pt.x - cx, ay = pt.y - cy;
+      if (Math.hypot(ax, ay) < 2) return null;
+      if (shift) { const a = Math.round(Math.atan2(ay, ax) / (PI / 4)) * (PI / 4); ax = Math.cos(a); ay = Math.sin(a); }
+      return reflectMat(cx, cy, cx + ax, cy + ay);
     }
     if (x.mode === 'shear') {
-      const kx = b.h ? dx / b.h : 0, ky = b.w ? dy / b.w : 0;
+      let kx = b.h ? dx / b.h : 0, ky = b.w ? dy / b.w : 0;
+      if (shift) { if (Math.abs(dx) >= Math.abs(dy)) ky = 0; else kx = 0; } /* Shift locks to one axis */
       return about(cx, cy, [1, ky, kx, 1, 0, 0]);
     }
     return null;
@@ -514,9 +531,10 @@
         /* which anchor array does this loop belong to? main loop = anchors */
         const arr = ph.li === 0 ? sh.anchors : (sh.subs && sh.subs[ph.li - 1]) || sh.anchors;
         const closed = ph.li === 0 ? !!sh.closed : sh.subClosed !== false;
-        const segs = closed ? arr.length : arr.length - 1;
-        if (ph.i >= segs) { toast('Click on a path segment', 'err'); return; }
-        insertAt(arr, ph.i, Math.max(0.08, Math.min(0.92, ph.t)));
+        /* pathHit indexes the FLATTENED loop — map back to the real bezier segment */
+        const ns = nearestSeg(arr, pt.x, pt.y, closed);
+        if (!ns || ns.d > tol * 1.6) { toast('Click on a path segment', 'err'); return; }
+        insertAt(arr, ns.i, Math.max(0.08, Math.min(0.92, ns.t)));
         touch(l, 'Add Anchor');
       },
       up() { },
@@ -598,60 +616,130 @@
       },
       move(pt) {
         const r = st.rs; if (!r) return;
-        restoreLayer(r.l, r.snap);
         const sh = r.l.shape;
         const R = Math.max(4, ts('smooth').radius || 18);
+        const last = r.last || pt; r.last = { x: pt.x, y: pt.y };
+        r.touched = r.touched || new Set();
+        let n0 = 0;
         anchorArrays(sh).forEach(({ a, main }) => {
           const closed = main ? !!sh.closed : sh.subClosed !== false;
           const n = a.length;
           a.forEach((an, i) => {
-            const d = Math.hypot(an.x - pt.x, an.y - pt.y);
+            /* distance from the anchor to the brush stroke segment (so a fast drag still catches anchors) */
+            const d = ptSeg(an.x, an.y, last.x, last.y, pt.x, pt.y).d;
             if (d > R) return;
             if (!closed && (i === 0 || i === n - 1)) return;
             const f = 1 - d / R;
             const prev = a[(i - 1 + n) % n], next = a[(i + 1) % n];
             const tx = (prev.x + next.x) / 2, ty = (prev.y + next.y) / 2;
-            an.x += (tx - an.x) * 0.4 * f;
-            an.y += (ty - an.y) * 0.4 * f;
-            const dx = (next.x - prev.x) / 6 * f, dy = (next.y - prev.y) / 6 * f;
+            an.x += (tx - an.x) * 0.35 * f;
+            an.y += (ty - an.y) * 0.35 * f;
+            const dx = (next.x - prev.x) / 6, dy = (next.y - prev.y) / 6;
             an.ox = dx; an.oy = dy; an.ix = -dx; an.iy = -dy; an.smooth = true;
+            r.touched.add(an); n0++;
           });
         });
-        touch(r.l, null);
+        if (n0 || r.dirty) { r.dirty = true; touch(r.l, null); }
       },
-      up() { if (st.rs) { st.rs = null; P.History.pushFull('Smooth Path'); P.markDirty(); } },
+      up() {
+        const r = st.rs; if (!r) return; st.rs = null;
+        if (!r.dirty) return;
+        /* Illustrator also reduces anchors: drop touched anchors that now sit almost on the chord of their neighbours */
+        const sh = r.l.shape, R = Math.max(4, ts('smooth').radius || 18);
+        anchorArrays(sh).forEach(({ a, main }) => {
+          const closed = main ? !!sh.closed : sh.subClosed !== false;
+          for (let i = a.length - 1; i >= 0 && a.length > (closed ? 3 : 2); i--) {
+            const an = a[i]; if (!r.touched.has(an)) continue;
+            if (!closed && (i === 0 || i === a.length - 1)) continue;
+            const prev = a[(i - 1 + a.length) % a.length], next = a[(i + 1) % a.length];
+            if (ptSeg(an.x, an.y, prev.x, prev.y, next.x, next.y).d < R * 0.12 && Math.hypot(next.x - prev.x, next.y - prev.y) < R * 2.5) a.splice(i, 1);
+          }
+        });
+        touch(r.l, 'Smooth Path');
+      },
       cancel() { st.rs = null; },
       overlay(g) { brushCursor(g, ts('smooth').radius || 18); }
     };
+    /* Illustrator Path Eraser: drag along a path to erase the portion you drag over — the path is cut
+       at both ends of the stroke (an open path becomes two pieces, a closed path opens up). */
+    function eraseRange(sh, s0, s1) {
+      const arr = sh.anchors; const n = arr.length; if (n < 2) return null;
+      const closed = !!sh.closed;
+      const cp = a => JSON.parse(JSON.stringify(a));
+      let A = Object.assign({}, s0), B = Object.assign({}, s1);
+      let work;
+      if (closed) {
+        /* open the loop at the start of A's segment so the erased span never wraps */
+        work = arr.slice(A.i).concat(arr.slice(0, A.i)).map(cp); work.push(cp(work[0]));
+        B.i = (B.i - A.i + n) % n; A.i = 0;
+      } else work = arr.map(cp);
+      if (B.i < A.i || (B.i === A.i && B.t < A.t)) { const t = A; A = B; B = t; }
+      /* insert the later cut first so the earlier index stays valid */
+      insertAt(work, B.i, Math.max(0.02, Math.min(0.98, B.t)));
+      const tA = B.i === A.i ? A.t / Math.max(A.t + 1e-6, B.t) : A.t;
+      insertAt(work, A.i, Math.max(0.02, Math.min(0.98, tA)));
+      const ka = A.i + 1, kb = B.i + 2;
+      const p1 = work.slice(0, ka + 1), p2 = work.slice(kb);
+      if (p1.length) { const e = p1[p1.length - 1]; e.ox = 0; e.oy = 0; }
+      if (p2.length) { const b = p2[0]; b.ix = 0; b.iy = 0; }
+      if (closed) {
+        /* p2 ends on a copy of p1's first anchor: splice them into one open path */
+        const merged = p2.concat(p1.slice(1));
+        if (p2.length && p1.length > 1) { const j = p2[p2.length - 1], f = p1[0]; j.ox = f.ox; j.oy = f.oy; }
+        return [merged].filter(a => a.length >= 2);
+      }
+      return [p1, p2].filter(a => a.length >= 2);
+    }
     H.patheraser = {
       down(pt) {
         if (!guard()) return;
         st.erasing = false;
-        const l = firstVecAt(pt.x, pt.y, 14 / P.View.zoom);
-        if (!isVec(l) || l.shape.kind !== 'path') return;
-        st.rs = { l, snap: snapLayer(l), n: 0 };
-        this.move(pt, null);
+        const tol = Math.max(6, ts('path').radius || 14) / P.View.zoom;
+        const l = firstVecAt(pt.x, pt.y, tol);
+        if (!isVec(l)) { toast('Drag along a path to erase part of it', 'err'); return; }
+        if (l.shape.kind !== 'path') { try { V().transformShape(l.shape, [1, 0, 0, 1, 0, 0]); } catch (e) { } }
+        if (l.shape.kind !== 'path' || !l.shape.anchors || l.shape.anchors.length < 2) return;
+        const ns = nearestSeg(l.shape.anchors, pt.x, pt.y, !!l.shape.closed);
+        if (!ns || ns.d > tol * 1.5) { toast('Start the stroke on the path', 'err'); return; }
+        st.rs = { l, snap: snapLayer(l), s0: ns, s1: ns, pts: [{ x: pt.x, y: pt.y }], tol, moved: false };
+        st.erasing = true;
       },
       move(pt) {
         const r = st.rs; if (!r) return;
-        const sh = r.l.shape;
-        const tol = 12 / P.View.zoom;
-        const h = hitAnchor(sh, pt.x, pt.y, tol);
-        if (!h) return;
-        if (h.arr.length <= 2) return;
-        /* re-apply from snapshot each pass so indices stay valid only for removals count */
-        h.arr.splice(h.i, 1);
-        r.n++;
-        st.erasing = true;
-        touch(r.l, null);
+        r.pts.push({ x: pt.x, y: pt.y }); r.moved = true;
+        const ns = nearestSeg(r.l.shape.anchors, pt.x, pt.y, !!r.l.shape.closed);
+        if (ns && ns.d <= r.tol * 1.5) r.s1 = ns;
+        requestRender();
       },
       up() {
-        const r = st.rs; st.rs = null;
-        if (r && r.n > 0) { P.History.pushFull('Path Eraser'); P.markDirty(); }
-        st.erasing = false;
+        const r = st.rs; st.rs = null; st.erasing = false;
+        if (!r) return;
+        const sh = r.l.shape;
+        if (!r.moved || (r.s0.i === r.s1.i && Math.abs(r.s0.t - r.s1.t) < 0.02)) { /* a click: nibble a tiny piece around the point */
+          r.s1 = { i: r.s0.i, t: Math.min(0.98, r.s0.t + 0.06) }; r.s0 = { i: r.s0.i, t: Math.max(0.02, r.s0.t - 0.06) };
+        }
+        const pieces = eraseRange(sh, r.s0, r.s1);
+        if (!pieces) return;
+        if (!pieces.length) { /* everything erased */
+          doc().layers = doc().layers.filter(x => x !== r.l); doc().active = Math.max(0, doc().layers.length - 1);
+          P.History.pushFull('Path Eraser'); P.markDirty(); P.Bus.emit('layers'); return;
+        }
+        sh.anchors = pieces[0]; sh.closed = false; delete sh.subs;
+        r.l._vdirty = true; P.invalidateLayer(r.l);
+        if (pieces[1]) {
+          const sh2 = Object.assign(JSON.parse(JSON.stringify(sh)), { anchors: pieces[1], closed: false });
+          const l2 = P.createLayer({ type: 'vector', name: r.l.name + ' 2', shape: sh2 });
+          const at = P.layerIndex(r.l.id); doc().layers.splice(at + 1, 0, l2); doc().active = at + 1; P.Bus.emit('layers');
+        }
+        P.History.pushFull('Path Eraser'); P.markDirty(); requestRender();
       },
-      cancel() { st.rs = null; },
-      overlay(g) { brushCursor(g, Math.max(8, ts('path').radius || 14)); }
+      cancel() { if (st.rs) { restoreLayer(st.rs.l, st.rs.snap); st.rs = null; } st.erasing = false; },
+      overlay(g) {
+        brushCursor(g, Math.max(8, ts('path').radius || 14));
+        const r = st.rs; if (!r || r.pts.length < 2) return;
+        g.save(); g.strokeStyle = 'rgba(255,90,90,.9)'; g.lineWidth = 2 * r.tol; g.lineCap = 'round'; g.lineJoin = 'round'; g.globalAlpha = .35;
+        g.beginPath(); r.pts.forEach((q, i) => i ? g.lineTo(q.x, q.y) : g.moveTo(q.x, q.y)); g.stroke(); g.restore();
+      }
     };
     H.join = {
       down(pt) {
@@ -1016,7 +1104,17 @@
           x.moved = true;
           requestRender();
         },
-        up() { endXF(label); },
+        up() {
+          const x = st.xf;
+          if (x && !x.moved) {
+            /* click without dragging = set the reference point (Illustrator) */
+            st.ref = { x: x.start.x, y: x.start.y, lid: x.l.id };
+            st.xf = null; st.rasterSnap = null;
+            hint(label + ' · reference point set — drag to ' + label.toLowerCase() + ' around it (Shift constrains)');
+            P.markDirty(); return;
+          }
+          endXF(label);
+        },
         cancel() { if (st.xf) { restoreLayer(st.xf.l, st.xf.snap); st.xf = null; P.markDirty(); } },
         overlay(g) {
           const x = st.xf;
@@ -1024,6 +1122,12 @@
           const b = x ? x.b0 : (l ? layerB(l) : null);
           if (!b) return;
           g.save();
+          /* reference point marker */
+          { const ref = (st.ref && l && st.ref.lid === l.id) ? st.ref : { x: b.x + b.w / 2, y: b.y + b.h / 2 };
+            const z = P.View.zoom, r = 6 / z;
+            g.strokeStyle = '#ffd666'; g.lineWidth = 1.5 / z; g.setLineDash([]);
+            g.beginPath(); g.arc(ref.x, ref.y, r, 0, TAU); g.stroke();
+            g.beginPath(); g.moveTo(ref.x - r * 1.8, ref.y); g.lineTo(ref.x + r * 1.8, ref.y); g.moveTo(ref.x, ref.y - r * 1.8); g.lineTo(ref.x, ref.y + r * 1.8); g.stroke(); }
           g.strokeStyle = x ? '#ffd666' : '#4da3ff';
           g.lineWidth = 1 / P.View.zoom;
           g.setLineDash(x ? [] : [5 / P.View.zoom, 4 / P.View.zoom]);
@@ -1034,8 +1138,11 @@
             if (x.mode === 'reflect') {
               g.setLineDash([6 / P.View.zoom, 5 / P.View.zoom]);
               g.beginPath();
-              g.moveTo(x.start.x - (b.w + b.h), x.start.y - (b.w + b.h));
-              g.lineTo(x.start.x + (b.w + b.h), x.start.y + (b.w + b.h));
+              const rf = (st.ref && st.ref.lid === x.l.id) ? st.ref : { x: cx, y: cy };
+              const pp = window.Tools && window.Tools.pointer ? window.Tools.pointer : null;
+              const ang = pp ? Math.atan2(pp.y - rf.y, pp.x - rf.x) : PI / 4, L = b.w + b.h;
+              g.moveTo(rf.x - Math.cos(ang) * L, rf.y - Math.sin(ang) * L);
+              g.lineTo(rf.x + Math.cos(ang) * L, rf.y + Math.sin(ang) * L);
               g.stroke();
             }
           }
@@ -1557,7 +1664,8 @@
         const VV = V();
         VV.ensureDoc();
         const D2 = doc();
-        const hi = VV.hitArtboard(pt.x, pt.y);
+        /* Shift+drag (or Alt) always draws a NEW artboard, even over an existing one — like Illustrator */
+        const hi = (e && (e.shiftKey || e.altKey)) ? -1 : VV.hitArtboard(pt.x, pt.y);
         const tol = 10 / P.View.zoom;
         if (hi >= 0) {
           D2.activeAB = hi;
@@ -2068,36 +2176,7 @@
       }
     };
 
-    /* ---------- smooth path ---------- */
-    H.smooth = {
-      down(pt) { if (!guard()) return; D.sm = { changed: false }; this.move(pt); },
-      move(pt) {
-        const d = D.sm; if (!d) return;
-        const l = firstVecAt(pt.x, pt.y, 14 / P.View.zoom);
-        if (!isVec(l)) return;
-        const sh = l.shape;
-        if (sh.kind !== 'path' || !sh.anchors || sh.anchors.length < 2) return;
-        const arr = sh.anchors, closed = !!sh.closed, tol = 14 / P.View.zoom;
-        let n = 0;
-        arr.forEach((a, i) => {
-          if (Math.hypot(a.x - pt.x, a.y - pt.y) > tol) return;
-          if (a.smooth && Math.hypot(a.ox || 0, a.oy || 0) > 1) return;
-          const prev = closed ? arr[(i - 1 + arr.length) % arr.length] : (i > 0 ? arr[i - 1] : a);
-          const next = closed ? arr[(i + 1) % arr.length] : (i < arr.length - 1 ? arr[i + 1] : a);
-          const hx = (next.x - prev.x) / 6, hy = (next.y - prev.y) / 6;
-          a.ox = hx; a.oy = hy; a.ix = -hx; a.iy = -hy; a.smooth = true;
-          n++;
-        });
-        if (n) {
-          d.changed = true;
-          l._vdirty = true; l._pix = true;
-          P.invalidateLayer(l); P.markDirty(); requestRender();
-        }
-      },
-      up() { const d = D.sm; D.sm = null; if (d && d.changed) P.History.pushFull('Smooth Path'); },
-      cancel() { D.sm = null; },
-      overlay(g) { anchorCursor(g); }
-    };
+    /* (legacy smooth handler removed — Illustrator-style one defined above) */
 
     /* ---------- reshape segment ---------- */
     H.reshape = {
@@ -2265,15 +2344,32 @@
           if (sh.kind !== 'path' || !sh.anchors || sh.anchors.length < 3) { toast('Scissors needs a path with 3+ anchors', 'err'); return; }
         }
         const arr = sh.anchors;
-        const ns = nearestSeg(arr, pt.x, pt.y, !!sh.closed);
         const tol = 14 / P.View.zoom;
-        if (!ns || ns.d > tol) { toast('Click on a path segment to cut it', 'err'); return; }
-        const segs = sh.closed ? arr.length : arr.length - 1;
-        if (ns.i >= segs) { toast('Click on a path segment to cut it', 'err'); return; }
-        const t = Math.max(0.08, Math.min(0.92, ns.t));
-        insertAt(arr, ns.i, t);
-        const k = ns.i + 1;
-        const a1 = arr.slice(0, k + 1), a2 = arr.slice(k);
+        const cp = a => JSON.parse(JSON.stringify(a));
+        /* clicking ON an anchor cuts exactly there (Illustrator); a closed path simply opens */
+        const ah = hitAnchor({ anchors: arr }, pt.x, pt.y, 10 / P.View.zoom);
+        let k;
+        if (ah && (sh.closed || (ah.i > 0 && ah.i < arr.length - 1))) k = ah.i;
+        else {
+          const ns = nearestSeg(arr, pt.x, pt.y, !!sh.closed);
+          if (!ns || ns.d > tol) { toast('Click on a path segment to cut it', 'err'); return; }
+          const segs = sh.closed ? arr.length : arr.length - 1;
+          if (ns.i >= segs) { toast('Click on a path segment to cut it', 'err'); return; }
+          const t = Math.max(0.08, Math.min(0.92, ns.t));
+          insertAt(arr, ns.i, t);
+          k = ns.i + 1;
+        }
+        if (sh.closed) {
+          /* open the loop at k: one open path starting and ending at the cut */
+          const rot = arr.slice(k).concat(arr.slice(0, k)); rot.push(cp(rot[0]));
+          const first = rot[0], last = rot[rot.length - 1];
+          first.ix = 0; first.iy = 0; last.ox = 0; last.oy = 0;
+          sh.anchors = rot; sh.closed = false;
+          l._vdirty = true; P.invalidateLayer(l); P.History.pushFull('Scissors'); P.markDirty();
+          toast('Path opened at the cut point', 'ok'); return;
+        }
+        const a1 = arr.slice(0, k + 1).map(cp), a2 = arr.slice(k).map(cp);
+        { const e1 = a1[a1.length - 1], s2 = a2[0]; e1.ox = 0; e1.oy = 0; s2.ix = 0; s2.iy = 0; }
         if (a1.length < 2 || a2.length < 2) { toast('Too close to the path end', 'err'); return; }
         const mkShape = anchors => ({
           kind: 'path', anchors, closed: false, fill: 'none',
@@ -2577,6 +2673,8 @@
       }
     });
 
+    /* extension surface for illustrator-tools.js */
+    I.extra = { st, layerB, snapLayer, restoreLayer, xfApply, startXF, endXF, anchorArrays, hitAnchor, firstVecAt, setSmooth, touch, commitLayer, isVec, persp, liqApply, vecLayers };
     return true;
   }
 

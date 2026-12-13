@@ -64,6 +64,8 @@ for (const id of allTools) {
   if (!r.ok) activateFails.push(`${id}: ${r.err}`);
 }
 ok(activateFails.length === 0, `all tools activate without exception ${activateFails.length ? '→ ' + activateFails.slice(0, 3).join('; ') : ''}`);
+/* activating the Perspective Grid tool opens the grid (Illustrator behaviour) — close it so later shapes are not projected */
+await page.evaluate(() => { const p = window.PAS.Doc && window.PAS.Doc.persp; if (p) p.active = false; window.Tools.setActive('move'); });
 
 const propsRender = await page.evaluate(() => {
   window.Tools.setActive('arc');
@@ -135,14 +137,16 @@ const pathEd = await page.evaluate(async () => {
   window.__ev('pointerup', b.x + b.w * 0.4, b.y + b.h * 0.5);
   T.setActive('patheraser');
   const n3 = pl.shape.anchors.length;
-  if (n3 > 2) await window.__click(pl.shape.anchors[2].x, pl.shape.anchors[2].y);
-  const n4 = pl.shape.anchors.length;
-  return { n0, n1, n2, n3, n4, smoothed };
+  const nv0 = P.Doc.layers.filter(l => l.type === 'vector').length;
+  /* Illustrator path eraser: drag along a segment → that span is erased (open path splits in two) */
+  if (n3 > 2) { const a = pl.shape.anchors[1], c = pl.shape.anchors[2]; await window.__drag(a.x + (c.x - a.x) * .3, a.y + (c.y - a.y) * .3, a.x + (c.x - a.x) * .7, a.y + (c.y - a.y) * .7); }
+  const n4 = pl.shape.anchors.length, nv1 = P.Doc.layers.filter(l => l.type === 'vector').length;
+  return { n0, n1, n2, n3, n4, nv0, nv1, smoothed };
 });
 ok(!pathEd.fail && pathEd.n1 === pathEd.n0 + 1, `add anchor inserts point (${pathEd.n0}→${pathEd.n1})`);
 ok(pathEd.n2 === pathEd.n1 - 1, `delete anchor removes point (${pathEd.n1}→${pathEd.n2})`);
 ok(pathEd.smoothed === true, 'convert anchor makes it smooth');
-ok(pathEd.n4 === pathEd.n3 - 1, `path eraser removes anchors (${pathEd.n3}→${pathEd.n4})`);
+ok(pathEd.n4 < pathEd.n3 + 2 && pathEd.nv1 === pathEd.nv0 + 1, `path eraser erases the dragged span and splits the path (${pathEd.n3}→${pathEd.n4} anchors, ${pathEd.nv0}→${pathEd.nv1} paths)`);
 
 console.log('— Text tools: area / vertical / vertical-area / type-on-path —');
 const txt = await page.evaluate(async () => {
@@ -619,7 +623,9 @@ console.log('— Group selection —');
     const P = window.PAS, T = window.Tools;
     const ls = P.Doc.layers;
     let rectL = [...ls].reverse().find(l => l.type === 'vector' && l.shape);
-    const bg = ls.find(l => l.type === 'raster' && l.canvas);
+    /* a second group member: a raster layer that is NOT the background (the background is never part of a group) */
+    let bg = ls.find((l, i) => i > 0 && l.type === 'raster' && l.canvas && !l.locked);
+    if (!bg) { bg = P.createLayer({ type: 'raster', name: 'GrpPix' }); ls.splice(1, 0, bg); }
     if (!rectL || !bg) return { skip: true };
     /* bring target to front so pickLayerAt cannot hit a non-group layer above it */
     { const i = P.Doc.layers.indexOf(rectL); if (i >= 0) { P.Doc.layers.splice(i, 1); P.Doc.layers.push(rectL); } }
@@ -633,6 +639,10 @@ console.log('— Group selection —');
     const ev = (t, x, y) => { const s = P.docToScreen(x, y); c.dispatchEvent(new PointerEvent(t, { clientX: r.left + s.x, clientY: r.top + s.y, pointerId: 9, button: 0, bubbles: true, pointerType: 'mouse' })); };
     const wait = ms => new Promise(r => setTimeout(r, ms));
     T.setActive('groupselect');
+    /* Illustrator: 1st click = the object inside the group */
+    ev('pointerdown', cx, cy); ev('pointerup', cx, cy); await wait(40);
+    const firstSel = (P.Doc.selIds || []).slice();
+    /* 2nd click on the same object = the whole group; dragging now moves everything */
     ev('pointerdown', cx, cy);
     for (let i = 1; i <= 6; i++) { ev('pointermove', cx + i * 5, cy); await wait(8); }
     ev('pointerup', cx + 30, cy); await wait(80);
@@ -640,9 +650,10 @@ console.log('— Group selection —');
     const rectMoved = Math.abs(P.shapeBounds(rectL.shape).x - b.x) > 5;
     delete rectL.groupId; delete bg.groupId; delete P.Doc.groups['tg'];
     T.setActive('move');
-    return { bgMoved, rectMoved };
+    return { bgMoved, rectMoved, firstSel: firstSel.length === 1 && firstSel[0] === rectL.id };
   });
-  ok(res.bgMoved && res.rectMoved, `group drag moves whole group (bg:${res.bgMoved} rect:${res.rectMoved})`);
+  ok(res.firstSel, 'group selection: first click selects only the object inside the group');
+  ok(res.bgMoved && res.rectMoved, `group selection: second click + drag moves the whole group (bg:${res.bgMoved} rect:${res.rectMoved})`);
 }
 
 console.log('— Print tiling + Vertical type on path —');

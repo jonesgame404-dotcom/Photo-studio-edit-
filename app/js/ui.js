@@ -2541,7 +2541,7 @@ const UI = (() => {
     railCustomize, cycleScreenMode, exitScreenMode, convertToOutlines,
     artboardUI, sliceUI, symbolUI, graphUI, objectSection, gradientEditor,
     xfObj, objBounds, translateObj,
-    addMenu, addMenuItems, allMenus, buildMenubar, aboutDialog, MENUS
+    addMenu, addMenuItems, allMenus, buildMenubar, aboutDialog, MENUS, fieldFor
   };
 })();
 window.UI = UI;
