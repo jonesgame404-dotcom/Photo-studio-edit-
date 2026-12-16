@@ -1318,6 +1318,11 @@ const UI = (() => {
     if (!P.Doc) { layerSel = new Set(); return; }
     if (!P.Doc.layers.find(l => layerSel.has(l.id))) layerSel = new Set(P.Doc.active >= 0 && P.Doc.layers[P.Doc.active] ? [P.Doc.layers[P.Doc.active].id] : []);
   }
+  /* Bus-driven refreshes are coalesced into one Layers-panel render per animation frame */
+  function renderLayersSoon() {
+    if (window.LayersPanel && window.LayersPanel.ready && window.LayersPanel.scheduleRender) { window.LayersPanel.scheduleRender(); return; }
+    renderLayers();
+  }
   function renderLayers() {
     if (window.LayersPanel && window.LayersPanel.ready) { window.LayersPanel.render(); return; }
     const list = $('#layer-list');
@@ -1462,16 +1467,7 @@ const UI = (() => {
   function blendName(b) {
     return ({ 'source-over': 'Normal', multiply: 'Multiply', screen: 'Screen', overlay: 'Overlay', darken: 'Darken', lighten: 'Lighten', 'color-dodge': 'Color Dodge', 'color-burn': 'Color Burn', 'hard-light': 'Hard Light', 'soft-light': 'Soft Light', difference: 'Difference', exclusion: 'Exclusion', hue: 'Hue', saturation: 'Saturation', color: 'Color', luminosity: 'Luminosity' })[b] || b;
   }
-  function drawThumb(cv, l) {
-    const g = cv.getContext('2d');
-    g.clearRect(0, 0, 40, 40);
-    try {
-      const src = l.type === 'raster' ? l.canvas : P.layerSource(l);
-      const k = Math.min(40 / src.width, 40 / src.height);
-      const w = src.width * k, h = src.height * k;
-      g.drawImage(src, (40 - w) / 2, (40 - h) / 2, w, h);
-    } catch (e) { }
-  }
+  function drawThumb(cv, l) { try { P.drawLayerThumb(cv, l); } catch (e) { } }
   function refreshThumbs() {
     $$('#layer-list .layer').forEach(row => {
       const id = +row.dataset.id;
@@ -1825,11 +1821,24 @@ const UI = (() => {
     const snap = P.ctx2d(l.canvas).getImageData(0, 0, l.canvas.width, l.canvas.height);
     const vals = {};
     controls.forEach(c => vals[c.k] = c.def);
-    const preview = () => {
+    /* slider previews are coalesced to one filter pass per animation frame: dragging a slider fires
+       `input` far faster than a full-layer pixel op can run, which used to queue dozens of passes and
+       freeze the dialog on large images */
+    let pvQueued = false, pvRunning = false, pvAgain = false, pvClosed = false;
+    const previewNow = () => {
+      if (pvClosed) return;
+      pvRunning = true;
       P.restoreLayerPixels(l, snap);
       P.setPreviewMode(true);
       try { run(vals, l); } catch (e) { console.error(e); }
       P.setPreviewMode(false);
+      pvRunning = false;
+      if (pvAgain) { pvAgain = false; preview(); }
+    };
+    const preview = () => {
+      if (pvRunning) { pvAgain = true; return; }
+      if (pvQueued) return; pvQueued = true;
+      requestAnimationFrame(() => { pvQueued = false; previewNow(); });
     };
     openDialog({
       title,
@@ -1859,12 +1868,12 @@ const UI = (() => {
       buttons: [
         {
           label: 'Cancel', cancel: true, onClick: c => {
-            c(); P.restoreLayerPixels(l, snap); P.markDirty();
+            pvClosed = true; c(); P.restoreLayerPixels(l, snap); P.markDirty();
           }
         },
         {
           label: 'Apply', primary: true, onClick: c => {
-            c();
+            pvClosed = true; c();
             P.restoreLayerPixels(l, snap);
             run(vals, l);            /* pushes history itself */
             renderLayers();
@@ -2089,6 +2098,7 @@ const UI = (() => {
         { label: 'Cancel', onClick: c => c() },
         {
           label: 'Export', primary: true, onClick: async c => {
+            showProgress(true); await new Promise(r => setTimeout(r, 0)); /* let the progress bar paint before the heavy work */
             try {
               const rect = scopeRect();
               const base = name || 'artwork';
@@ -2130,7 +2140,7 @@ const UI = (() => {
               toast(`Exported ${fname} · ${(blob.size / 1024).toFixed(0)} KB`, 'ok');
             } catch (e) {
               console.error(e); toast('Export failed: ' + e.message, 'err');
-            }
+            } finally { showProgress(false); }
           }
         }
       ]
@@ -2487,9 +2497,9 @@ const UI = (() => {
     Bus.on('toast', toast);
     Bus.on('hint', hint);
     Bus.on('tool', () => { renderProps(); updateStatus(); });
-    Bus.on('layers', () => { renderLayers(); });
+    Bus.on('layers', () => { renderLayersSoon(); });
     Bus.on('doc', () => {
-      renderLayers(); renderProps(); updateStatus();
+      renderLayersSoon(); renderProps(); updateStatus();
       const stage = $('#stage');
       stage.classList.toggle('empty', !P.Doc);
       $('#stage-empty').style.display = P.Doc ? 'none' : '';
@@ -2498,7 +2508,7 @@ const UI = (() => {
     Bus.on('history', () => {
       $('#btn-undo').disabled = !History.canUndo();
       $('#btn-redo').disabled = !History.canRedo();
-      renderLayers();
+      renderLayersSoon();
     });
     Bus.on('view', () => {
       $('#zoom-input').value = Math.round(View.zoom * 100) + '%';

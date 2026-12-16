@@ -85,6 +85,17 @@ public class MainActivity extends Activity {
         WebView.setWebContentsDebuggingEnabled(true);
 
         webView.setWebViewClient(new WebViewClient() {
+            /* If the renderer is killed under memory pressure, recreate the page instead of crashing the
+               activity — the app offers to restore the last autosave on launch. */
+            @Override
+            public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
+                try {
+                    if (webView != null) { webView.destroy(); }
+                } catch (Throwable ignored) { }
+                webView = null;
+                recreate();
+                return true;
+            }
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 Uri u = request.getUrl();
@@ -252,6 +263,44 @@ public class MainActivity extends Activity {
     public void onBackPressed() {
         if (webView != null && webView.canGoBack()) webView.goBack();
         else super.onBackPressed();
+    }
+
+    /* ---------------- lifecycle & memory pressure ----------------
+       Background: pause JS timers/animations so the app does not burn CPU while hidden; the web app also
+       flushes an autosave on `visibilitychange` and releases render caches.
+       Memory pressure: forward Android trim levels to the page (`pas-low-memory` event) so it can drop
+       scratch pools, cached layer bitmaps and effect buffers before the OS kills the process. */
+    @Override
+    protected void onPause() {
+        if (webView != null) {
+            try { webView.evaluateJavascript("try{document.dispatchEvent(new Event('visibilitychange'));window.dispatchEvent(new Event('pagehide'));}catch(e){}", null); } catch (Throwable ignored) { }
+            webView.onPause(); webView.pauseTimers();
+        }
+        super.onPause();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (webView != null) { webView.resumeTimers(); webView.onResume(); }
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (webView == null) return;
+        final String lvl = level >= TRIM_MEMORY_COMPLETE || level == TRIM_MEMORY_RUNNING_CRITICAL ? "hard"
+                : (level >= TRIM_MEMORY_BACKGROUND || level == TRIM_MEMORY_RUNNING_LOW ? "soft" : "");
+        if (lvl.isEmpty()) return;
+        try {
+            webView.evaluateJavascript("try{window.dispatchEvent(new CustomEvent('pas-low-memory',{detail:{level:'" + lvl + "'}}));}catch(e){}", null);
+        } catch (Throwable ignored) { }
+    }
+
+    @Override
+    public void onLowMemory() {
+        super.onLowMemory();
+        onTrimMemory(TRIM_MEMORY_COMPLETE);
     }
 
     @Override

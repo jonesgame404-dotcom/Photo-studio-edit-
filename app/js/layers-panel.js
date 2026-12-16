@@ -148,8 +148,7 @@
      rendering
      ================================================================ */
   function drawThumb(cv, l) {
-    const g = cv.getContext('2d'); g.clearRect(0, 0, cv.width, cv.height);
-    try { const src = l.type === 'raster' ? l.canvas : P().layerSource(l); const k = Math.min(cv.width / src.width, cv.height / src.height); const w = src.width * k, h = src.height * k; g.drawImage(src, (cv.width - w) / 2, (cv.height - h) / 2, w, h); } catch (e) { /* no preview */ }
+    try { P().drawLayerThumb(cv, l); } catch (e) { /* no preview */ }
   }
   function render() {
     const list = $('#layer-list'); if (!list) return;
@@ -159,21 +158,78 @@
     if (St.cur && !((St.cur.kind === 'obj' && d.layers.some(l => l.id === St.cur.id)) || (St.cur.kind !== 'obj' && G()[St.cur.id]))) St.cur = null;
     [...St.selL].forEach(id => { if (!G()[id]) St.selL.delete(id); });
     const tree = St.tree = buildTree(); const rows = St.rows = flatten(tree); St.docSeen = true;
-    const sel = new Set(d.selIds || []); const act = P().activeLayer();
-    const top = list.scrollTop;
-    list.innerHTML = '';
-    const frag = document.createDocumentFragment();
-    rows.forEach(n => frag.appendChild(rowEl(n, sel, act)));
-    list.appendChild(frag);
-    list.scrollTop = top;
+    St.renderGen = (St.renderGen || 0) + 1;
+    renderWindow(true);
     const c = $('#layer-count'); if (c) c.textContent = d.layers.length;
     syncAdjust();
     refreshAux();
   }
+  /* ---- windowed list: only the rows inside the scroll viewport (+ a buffer) exist in the DOM.
+     A 300-object document used to rebuild 300 rows + 300 thumbnails on every history step (≈120 ms);
+     now it builds ~20. Row elements are cached per node so identities survive re-renders (drag source,
+     rename input, pointer capture). ---- */
+  function rowHeights(list) {
+    const m = St.measured; const cls = window.innerWidth < 900 ? 'p' : 'd';
+    if (m && m.cls === cls) return m;
+    const cs = getComputedStyle(list); const rh = (parseFloat(cs.getPropertyValue('--row-h')) || 30) + 1;
+    return { cls, layer: (cls === 'p' ? 42 : 36) + 1, other: rh, est: true };
+  }
+  function rowTop(rows, i, hs) { let y = 0; for (let k = 0; k < i && k < rows.length; k++) y += rows[k].kind === 'layer' ? hs.layer : hs.other; return y; }
+  function renderWindow(full) {
+    const list = $('#layer-list'); const d = doc(); if (!list || !d) return;
+    const rows = St.rows || []; const sel = new Set(d.selIds || []); const act = P().activeLayer();
+    const hs = rowHeights(list);
+    const pos = new Array(rows.length + 1); pos[0] = 0;
+    for (let i = 0; i < rows.length; i++) pos[i + 1] = pos[i] + (rows[i].kind === 'layer' ? hs.layer : hs.other);
+    const total = pos[rows.length];
+    const vh = list.clientHeight || 600; const top = list.scrollTop; const buf = Math.max(240, vh);
+    let a = 0; while (a < rows.length && pos[a + 1] < top - buf) a++;
+    let b = a; while (b < rows.length && pos[b] < top + vh + buf) b++;
+    if (rows.length <= 60) { a = 0; b = rows.length; } /* small lists: render everything */
+    St.win = { a, b, top, vh };
+    const cache = St.rowCache || (St.rowCache = new Map()); const used = new Set();
+    const frag = document.createDocumentFragment();
+    const spTop = document.createElement('div'); spTop.className = 'lyp-spacer'; spTop.style.height = pos[a] + 'px'; frag.appendChild(spTop);
+    for (let i = a; i < b; i++) { const n = rows[i]; const key = n.kind + ':' + n.id; let el = cache.get(key); if (!el) { el = document.createElement('div'); cache.set(key, el); } used.add(key); rowEl(n, sel, act, el); frag.appendChild(el); }
+    const spBot = document.createElement('div'); spBot.className = 'lyp-spacer'; spBot.style.height = Math.max(0, total - pos[b]) + 'px'; frag.appendChild(spBot);
+    if (full) { const live = new Set(rows.map(r => r.kind + ':' + r.id)); for (const k of [...cache.keys()]) if (!live.has(k)) cache.delete(k); if (St.thumbs) { const ids = new Set(d.layers.map(l => l.id)); for (const id of [...St.thumbs.keys()]) if (!ids.has(id)) St.thumbs.delete(id); } }
+    list.replaceChildren(frag);
+    list.scrollTop = top;
+    /* measure real row heights once per layout class; re-render if the estimate was off */
+    if (hs.est && b > a) {
+      let lh = 0, oh = 0; for (let i = a; i < b; i++) { const h = list.children[i - a + 1].getBoundingClientRect().height; if (!h) continue; if (rows[i].kind === 'layer') lh = lh || h; else oh = oh || h; if (lh && oh) break; }
+      if (lh || oh) { St.measured = { cls: hs.cls, layer: lh || hs.layer, other: oh || hs.other }; if (Math.abs((lh || hs.layer) - hs.layer) > 0.5 || Math.abs((oh || hs.other) - hs.other) > 0.5) renderWindow(false); }
+    }
+  }
+  /* scroll the list so that a node is visible (works for rows outside the rendered window) */
+  function scrollToNode(n, block) {
+    const list = $('#layer-list'); if (!list || !St.rows) return; const i = St.rows.indexOf(n); if (i < 0) return;
+    const hs = rowHeights(list); const y = rowTop(St.rows, i, hs), h = n.kind === 'layer' ? hs.layer : hs.other; const vh = list.clientHeight || 600;
+    if (block === 'center') list.scrollTop = Math.max(0, y - vh / 2 + h / 2);
+    else if (y < list.scrollTop) list.scrollTop = y; else if (y + h > list.scrollTop + vh) list.scrollTop = y + h - vh;
+    renderWindow(false);
+  }
+  let _scrollRaf = 0;
+  function onListScroll() {
+    if (_scrollRaf) return;
+    _scrollRaf = requestAnimationFrame(() => {
+      _scrollRaf = 0; const w = St.win; const list = $('#layer-list'); if (!w || !St.rows || !list) return;
+      if ((St.rows.length > 60) && (Math.abs(list.scrollTop - w.top) > Math.max(120, w.vh * .5) || list.clientHeight !== w.vh)) renderWindow(false);
+    });
+  }
+  /* coalesce bursts of Bus events (layers + history + doc fire back to back) into ONE render per frame */
+  let _renderRaf = 0;
+  function scheduleRender() {
+    /* the document-side bookkeeping (default layer group, ordering, active container) stays synchronous so
+       callers that act right after an event see a consistent model; only the DOM rebuild is deferred */
+    if (doc()) { try { syncActiveContainer(); normalize(); revealActive(); } catch (e) { /* render() will report */ } }
+    if (_renderRaf) return; _renderRaf = requestAnimationFrame(() => { _renderRaf = 0; render(); });
+  }
   function ancestorsHidden(n) { if (n.kind === 'obj') { const L = G()[n.l.layerId]; return (L && L.visible === false) || groupChain(n.l).some(g => G()[g].visible === false); } if (n.kind === 'group') { const lid = layerOfGroup(n.id); const L = G()[lid]; return (L && L.visible === false) || groupParentChain(n.id).some(g => G()[g].visible === false); } return false; }
   function ancestorsLocked(n) { if (n.kind === 'obj') { const L = G()[n.l.layerId]; return (L && L.locked) || groupChain(n.l).some(g => G()[g].locked); } if (n.kind === 'group') { const lid = layerOfGroup(n.id); const L = G()[lid]; return (L && L.locked) || groupParentChain(n.id).some(g => G()[g].locked); } return false; }
-  function rowEl(n, sel, act) {
-    const el = document.createElement('div');
+  function rowEl(n, sel, act, reuse) {
+    const el = reuse || document.createElement('div');
+    if (el._bound && el._boundNode && el._boundNode.kind === n.kind && el._boundNode.id === n.id) { el._boundNode = n; }
     const isObj = n.kind === 'obj'; const g = n.g, l = n.l;
     const vis = isObj ? l.visible !== false : g.visible !== false;
     const lock = isObj ? !!l.locked : !!g.locked;
@@ -205,15 +261,19 @@
     el.querySelector('.nm').textContent = isObj ? l.name : (g.name || (n.kind === 'layer' ? 'Layer' : 'Group'));
     const th = el.querySelector('.thumb');
     if (isObj) {
-      const cv = document.createElement('canvas'); cv.width = 32; cv.height = 32; drawThumb(cv, l); th.appendChild(cv);
+      const tc = St.thumbs || (St.thumbs = new Map()); let cv = tc.get(l.id); if (!cv) { cv = document.createElement('canvas'); cv.width = 32; cv.height = 32; tc.set(l.id, cv); }
+      drawThumb(cv, l); th.appendChild(cv);
       if (l.type !== 'raster') { const v = document.createElement('div'); v.className = 'vicon'; v.textContent = l.type === 'text' ? 'T' : l.type === 'vector' ? '✎' : '★'; th.appendChild(v); }
     } else th.innerHTML = `<svg class="ic" style="color:${n.kind === 'layer' ? color : '#8fa8c8'}"><use href="#${n.kind === 'layer' ? 'i-layers' : 'i-group'}"/></svg>`;
     if (!$('#i-layers')) th.innerHTML = isObj ? th.innerHTML : (n.kind === 'layer' ? `<span style="font-size:14px;color:${color}">▤</span>` : `<svg class="ic" style="color:#8fa8c8"><use href="#i-group"/></svg>`);
-    bindRow(el, n);
+    if (!el._bound) { bindRow(el, n); el._bound = true; }
+    el._boundNode = n;
     return el;
   }
-  function bindRow(el, n) {
-    el.addEventListener('click', e => {
+  function bindRow(el, n0) {
+    /* handlers read the CURRENT node for this row (rows are reused across renders) */
+    const N = () => el._boundNode || n0;
+    el.addEventListener('click', e => { const n = N();
       const t = e.target;
       if (t.closest('.lyp-eye')) { toggleVisible(n, e.altKey); return; }
       if (t.closest('.lyp-lock')) { toggleLock(n, e.altKey); return; }
@@ -232,9 +292,9 @@
       St.lastClick = { key, t: now };
       onRowClick(n, e);
     });
-    el.addEventListener('dblclick', e => { if (e.target.closest('button,input')) return; if (!document.querySelector('#layer-list input.rename')) { if (e.target.closest('.nm') || n.kind === 'obj') startRename(rowDom(n) || el, n); else optionsDialog(n); } });
-    el.addEventListener('contextmenu', e => { e.preventDefault(); menuFor(n, e.clientX, e.clientY); });
-    el.addEventListener('pointerdown', e => { if (e.button !== 0 || e.target.closest('button,input')) return; startDrag(e, n, el); });
+    el.addEventListener('dblclick', e => { const n = N(); if (e.target.closest('button,input')) return; if (!document.querySelector('#layer-list input.rename')) { if (e.target.closest('.nm') || n.kind === 'obj') startRename(rowDom(n) || el, n); else optionsDialog(n); } });
+    el.addEventListener('contextmenu', e => { const n = N(); e.preventDefault(); menuFor(n, e.clientX, e.clientY); });
+    el.addEventListener('pointerdown', e => { const n = N(); if (e.button !== 0 || e.target.closest('button,input')) return; startDrag(e, n, el); });
   }
   function rowDom(n) { return $(`#layer-list [data-kind="${n.kind}"][data-id="${n.id}"]`); }
 
@@ -666,7 +726,7 @@
       ['Release to Layers (Sequence)', () => cur && releaseToLayers(cur)],
       ['Merge Selected Layers', () => cur && mergeLayers([cur.id, ...St.selL], cur.id), St.selL.size < 1],
       ['Flatten Artwork', () => flattenArtwork()], null,
-      ['Locate Object', () => { const al = P().activeLayer(); if (!al) return; St.lastAct = null; revealActive(); render(); const el = $(`#layer-list .layer[data-id="${al.id}"]`); if (el) el.scrollIntoView({ block: 'center', behavior: 'smooth' }); }],
+      ['Locate Object', () => { const al = P().activeLayer(); if (!al) return; St.lastAct = null; revealActive(); render(); const n = findNode('obj', al.id); if (n) scrollToNode(n, 'center'); }],
       ['Expand All', () => setExpandAll(true)], ['Collapse All', () => setExpandAll(false)], null,
       [(St.layout.followTool === false ? '☐' : '☑') + ' Show Properties when switching tools', () => { saveLayout({ followTool: St.layout.followTool === false }); }],
       [St.collapsed ? 'Expand Panel' : 'Collapse Panel', () => setCollapsed(!St.collapsed)],
@@ -787,6 +847,7 @@
     /* keep Appearance / Swatches tabs live */
     let auxTimer = null;
     ['layers', 'sel-objects', 'props', 'colors', 'history', 'doc'].forEach(ev => P().Bus.on(ev, () => { clearTimeout(auxTimer); auxTimer = setTimeout(refreshAux, 40); }));
+    const _ll = $('#layer-list'); if (_ll) _ll.addEventListener('scroll', onListScroll, { passive: true });
     /* layout */
     loadLayout();
     document.body.classList.add('lyp-on');
@@ -883,7 +944,7 @@
     if (!P().createLayer.__lp) { const orig = P().createLayer; const w = function (opts) { const l = orig.apply(this, arguments); if (l && !l.layerId && doc() && Object.values(G()).some(isLayerG)) l.layerId = activeLayerG().id; return l; }; w.__lp = true; P().createLayer = w; }
     St.ready = true;
     window.LayersPanel = Object.assign(window.LayersPanel || {}, {
-      ready: true, state: St, render, normalize, ensure, colorOf, layers: layersSorted, activeLayer: activeLayerG,
+      ready: true, state: St, render, scheduleRender, scrollToNode, normalize, ensure, colorOf, layers: layersSorted, activeLayer: activeLayerG,
       addLayer, addSublayer, deleteNodes, duplicateNodes, moveNodes, moveSelectionToLayer, collectInNewLayer, releaseToLayers, mergeLayers, flattenArtwork,
       layerOptions: () => { const n = curContainerNode(); if (n) optionsDialog(n); }, setVisible, setLocked, toggleVisible, toggleLock, renameNode, findNode, objsOf, setTab, setFloat, setCollapsed, resetLayout, optionsDialog, menuFor, selectNode, nudge, version: '1.8.0'
     });

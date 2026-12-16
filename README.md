@@ -1,4 +1,4 @@
-# PHOTO ART STUDIO 1.9.0
+# PHOTO ART STUDIO 1.10.0
 
 A complete, professional **Photoshop-style photo editing & logo design studio** that runs
 entirely in the browser — fully Android-friendly (touch, pinch-zoom, responsive layout)
@@ -103,7 +103,79 @@ Shift+J graphs) · **F full screen · `/` fit · `<`/`>` zoom · X/D colours**.
 - **Autosave** to IndexedDB + **crash-recovery prompt** on next launch
 
 ### 6 · History
-- Full undo/redo stack (memory-budgeted), clear selection, reset tool settings
+- Full undo/redo stack (memory-budgeted; v1.10: raster snapshots shared between steps, undo in milliseconds), clear selection, reset tool settings
+
+---
+
+## Performance (v1.10.0 — lag, freezing & stability pass)
+
+v1.10.0 is a root-cause performance release. **No feature was removed, disabled or simplified** —
+every tool, panel and option behaves exactly as before; only the engine underneath changed.
+
+**What was actually wrong (profiled with `tests/perf-profile.mjs`, a 2000 × 1400 document with
+332 layers — 207 vectors, gradients, effects, 30 text objects, 2 photos, groups, Live Paint):**
+
+1. **Every change recomposited the whole document.** The old compositor allocated a *full-document*
+   canvas for every vector/text layer and every group / opacity / blend container on every frame
+   (150 vector layers ≈ 1.7 GB of caches; a single frame with 332 layers took > 450 ms and the
+   332-layer document never finished rendering within 10 minutes).
+2. **Dragging rescanned pixels.** The Selection tool re-read the full raster (`getImageData`) every
+   400 ms during a drag to compute bounds, and called `markDirty()` on every pointer move.
+3. **Every history step rebuilt the entire Layers panel** (283 rows + 283 thumbnails per undo,
+   per selection change, per drag end — 120–160 ms each, three times per event).
+4. **History copied every raster layer on every structural step** (147 ms per step, 118 MB for a
+   handful of steps, 510 ms per undo).
+5. Zoom recomposited the document, brush strokes recomposited on every dab although the live stroke
+   is an overlay, autosave serialised the project synchronously in the middle of editing, slider
+   previews queued a full-layer filter pass per `input` event, hit-testing allocated a canvas and
+   three `Path2D`s per object per pointer move.
+
+**What changed**
+
+| Area | Fix |
+|---|---|
+| **Compositor** (`engine.js`) | Rewritten around **bounds-sized layer bitmaps + dirty rectangles**. Simple vectors/text paint straight into the composite; complex layers (gradients, effects, masks, blend modes) are cached in a bitmap no bigger than their bounds (`layerBitmap`). Edits record the old + new rect of the changed layer (`invalidateLayer`) and only that clip is recomposited. Groups / layer containers draw directly unless they really need a buffer (opacity < 1, blend mode, Live Paint); buffers are clipped to the visible union of their members and come from a **size-class scratch pool**. Full-document composite of the 332-layer test: **452 ms → 7.5 ms**. |
+| **Viewport** (`renderView`) | Viewport culling (only the visible document rectangle is drawn), cached checkerboard pattern, gradient-strip page shadow instead of a per-frame `shadowBlur`, zoom/pan/rotate re-draw the cached composite instead of recompositing (**zoom frame 83 ms → 0.1 ms**). |
+| **Selection / Direct Selection drag** | No `markDirty()` in the drag path — per-object `invalidateLayer` + one `requestRender`; translate-only moves of raster layers keep their pixel caches; raster bounds cached per pixel revision (no `getImageData` rescans while dragging). Single-object drag **117 → 8 ms per step**, 40 objects **124 → 35 ms** (whole-document dirty region, software rendering). |
+| **Layers panel** | **Windowed list**: only the rows inside the scroll viewport (+ one screen of buffer) exist in the DOM; row elements and 32 px thumbnails are cached per object and only redrawn when their content key changes; `layers` / `history` / `doc` events are **coalesced into one render per animation frame** (model bookkeeping stays synchronous). Render of 283 rows **132 ms → 8 ms**; the synchronous cost of a `layers` event **153 ms → 0.4 ms**. Drag & drop, rename, context menus, Locate Object and all keyboard behaviour unchanged. |
+| **History** | Raster snapshots are **shared by reference between entries** and re-captured only when the layer's pixel revision / paint epoch changed (a box-filtered fingerprint catches edits that forgot to flag the layer; structural steps verify every raster). Undo reuses the live canvas when its pixels already equal the snapshot. `pushFull` **147 → 11 ms**, `undo` **510 → 4 ms**, history memory **118 MB → 21 MB** for the same steps. Budget eviction unchanged. |
+| **Brush / Pencil / Eraser / Clone / Heal / Blur / Smudge** | The live stroke is an overlay, so dabs now request a view redraw instead of a full recomposite (**per-step cost 28 ms → 0.8 ms** on the 332-layer document); selection-clipped previews use a pooled selection-sized scratch instead of a document-sized canvas per frame. |
+| **Adjustments / filters dialogs** | Slider previews are coalesced to one filter pass per animation frame (no queued passes, no stale pass after Apply/Cancel). |
+| **Hit-testing** | One shared hit-test context and one `Path2D` per object (`hitShape`). |
+| **Autosave / Save** | Runs only when the user has been idle for > 1.2 s, inside `requestIdleCallback`; PNG encoding of raster layers goes through `canvas.toBlob` (off the main thread) and is **cached per pixel revision** (unchanged layers are not re-encoded); serialisation yields every 32 layers; the thumbnail reuses the cached composite. Autosave is flushed on `visibilitychange` / `pagehide` (Android `onPause`). Export shows the progress bar while encoding. |
+| **Memory** | Size-class pooled scratch canvases (≤ 12), bounds-sized caches, `PAS.trimMemory('soft'|'hard')` drops pools / cached bitmaps / effect buffers. Android `MainActivity` forwards `onTrimMemory` / `onLowMemory` to the page (`pas-low-memory`), pauses WebView timers in the background and **recovers from a killed renderer** (`onRenderProcessGone` → recreate, the launch dialog offers the last autosave). |
+| **Instrumentation** | `PAS.Perf.report()` / `PAS.Perf.memory()` (per-layer paint, composite, renderView, history timings) and `node tests/perf-profile.mjs [phone]` (writes JSON with `PAS_PERF_JSON=…`). |
+
+**Before / after** (headless Chromium, software rendering, 2000 × 1400, 332 layers, 109 tools — real devices with a GPU-backed canvas are faster; the *before* column is the v1.9.0 engine, `—` = did not finish):
+
+| Metric | v1.9.0 | v1.10.0 desktop | v1.10.0 phone (412 × 915) |
+|---|---|---|---|
+| Build 332-layer document | — (> 700 s) | 342 ms | 321 ms |
+| Full composite | 452 ms (50 layers) / — (332) | **7.5 ms** | 7.2 ms |
+| Re-composite after one object edit | 101 ms (50 layers) | **5.9 ms** | 5.7 ms |
+| Edit one text object (frame) | — | 3.9 ms | 3.6 ms |
+| Pan frame / zoom frame | — / 83 ms* | 0.11 / **0.12 ms** | 0.15 / 0.13 ms |
+| Selection drag, per step | 117 ms* | **8.2 ms** | 8.6 ms |
+| Drag 40 objects, per step | 124 ms* | 39 ms | 38 ms |
+| History pushFull / push | 147 / 141 ms* | **15 / 3 ms** | 11 / 2 ms |
+| Undo / redo | 510 / 422 ms* | **5 / 6 ms** | 4.5 / 3.7 ms |
+| History memory (same steps) | 118.6 MB* | **21.4 MB** | 21.4 MB |
+| Layers panel render (283 rows) | 132 ms* | **8.4 ms** | 7.2 ms |
+| `layers` event, synchronous cost | 153 ms* | **0.5 ms** | 0.5 ms |
+| Tool switch (worst of 109) | 2.1 ms | 2.3 ms | 3.7 ms |
+| Brush, per step (332-layer doc) | 28 ms | **0.8 ms** | 0.8 ms |
+| Shape Builder arrangement (40 shapes) / hover | 73 / 1.5 ms | 105 / 1.5 ms | 95 / 1.3 ms |
+| Project serialisation (cold / cached) | 96 ms sync | 233 ms async / **42 ms** | 320 / 42 ms |
+| Long tasks during a 30-step drag | 21 (max 660 ms)* | 3 (max 56 ms) | 17 (max 71 ms) |
+| JS heap after the whole run | 146 MB* | **61 MB** | 61 MB |
+
+\* measured on the first (dirty-rect) engine build before the fixes above, because the v1.9.0
+engine could not complete the 332-layer harness at all. Raw numbers: `perf/after1-desktop.json`
+(before), `perf/after-final-desktop.json`, `perf/after-final-phone.json`.
+
+Verified after the changes: all suites below green (56 + 18 + 27 + 66 core, 88 Layers panel,
+62 Selection, 49 Shape Builder, 97 Live Paint, 47 Shape Builder × text, 50 Pro, 117 Illustrator
+audit) plus undo/redo pixel-exactness checks for shared raster snapshots.
 
 ---
 
@@ -146,7 +218,7 @@ photo-art-studio/
 ├── index.html        app shell + SVG icon sprite
 ├── styles.css        dark Photoshop-style theme, responsive breakpoints
 └── js/
-    ├── engine.js     document/layers/composite/selection/history/adjustments/filters
+    ├── engine.js     document/layers/dirty-rect composite/selection/shared-snapshot history/adjustments/filters/Perf
     ├── tools.js      every tool + pointer & touch pipeline + brush engine
     ├── ui.js         panels, menus, dialogs, colour picker, tooltips, toasts
     ├── studio*.js    vector studio modules (see table above)
@@ -171,6 +243,7 @@ node tests/probe-video.mjs  # v1.7: 87-tool Illustrator audit — behaviours, sh
 node tests/probe-livepaint.mjs # v1.6: Live Paint Bucket / Selection + Live Paint panel — make, highlight, fill, edges, gaps, transforms, expand/release, touch, zoom (97)
 node tests/probe-layers.mjs    # v1.8: Layers panel — tabs, float/dock, create/rename/hide/lock/move/duplicate/delete, groups, undo, save/reopen, tools, phone (88)
 node tests/probe-sbtext.mjs    # v1.9: Shape Builder on text — glyph outlines, holes, IoU, regions, merge/subtract/divide, keep text, undo, touch + stylus (47)
+node tests/perf-profile.mjs [phone]  # v1.10: performance harness — 332-layer document, composite / drag / history / panels / tools / brush / serialisation (PAS_PERF_JSON=out.json)
 ```
 
 Totals: **167 core assertions + 47 Shape Builder × text + 88 Layers panel + 117 Illustrator-audit + 97 Live Paint + 49 Shape Builder + 62 Selection + 50 Pro probe checks, all green.**

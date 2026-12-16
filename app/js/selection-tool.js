@@ -36,16 +36,19 @@
   function rasterBounds(l) {
     const c = l.canvas; if (!c) return null;
     const now = Date.now();
-    if (l._cb && l._cb.c === c && now - l._cb.t < 400 && l._cb.x0 === l.x && l._cb.y0 === l.y) return l._cb.b;
+    /* content bounds are cached by pixel revision (moving the layer only shifts them) — the full-canvas
+       getImageData scan used to run every 400 ms during a drag */
+    const off = b => b && { x: (l.x || 0) + b.x, y: (l.y || 0) + b.y, w: b.w, h: b.h };
+    if (l._cb && l._cb.c === c && l._cb.rev === (l._rev | 0) && now - l._cb.t < 5000) return off(l._cb.b);
     const w = c.width, h = c.height, step = Math.max(1, Math.round(Math.sqrt(w * h / 250000)));
     let x0 = w, y0 = h, x1 = -1, y1 = -1;
     try {
       const d = c.getContext('2d').getImageData(0, 0, w, h).data;
       for (let y = 0; y < h; y += step) for (let x = 0; x < w; x += step) { if (d[(y * w + x) * 4 + 3] > 8) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; } }
     } catch (e) { return { x: l.x || 0, y: l.y || 0, w, h }; }
-    const b = x1 < 0 ? null : { x: (l.x || 0) + x0, y: (l.y || 0) + y0, w: x1 - x0 + step, h: y1 - y0 + step };
-    l._cb = { c, t: now, b, x0: l.x, y0: l.y };
-    return b;
+    const b = x1 < 0 ? null : { x: x0, y: y0, w: x1 - x0 + step, h: y1 - y0 + step };
+    l._cb = { c, t: now, b, rev: l._rev | 0 };
+    return off(b);
   }
   const B = l => { try { if (l.type === 'raster' && !isBg(l)) return rasterBounds(l); return U().objBounds(l); } catch (e) { return null; } };
   function union(ls) {
@@ -113,13 +116,14 @@
   function snapAll(ls) { return ls.map(l => ({ l, s: X().snapLayer(l), rot: l._rot || 0, sx: l._sx || 1, sy: l._sy || 1 })); }
   function applyFrom(snaps, M, opts = {}) {
     snaps.forEach(({ l, s }) => {
-      if (opts.translateOnly && l.type === 'raster') { l.x = s.x + M[4]; l.y = s.y + M[5]; l._pix = true; P().invalidateLayer(l); return; }
+      if (opts.translateOnly && l.type === 'raster') { l.x = s.x + M[4]; l.y = s.y + M[5]; l._pix = true; P().invalidateLayer(l, { moved: true }); return; }
       X().restoreLayer(l, s);
       const pureT = M[0] === 1 && M[3] === 1 && !M[1] && !M[2];
       if (pureT) { if (M[4] || M[5]) { U().translateObj(l, M[4], M[5]); P().invalidateLayer(l); } return; } /* keeps rect / ellipse primitives */
       if (!X().xfApply(l, M)) U().translateObj(l, M[4], M[5]);
+      P().invalidateLayer(l);
     });
-    P().markDirty(); P().requestRender();
+    P().requestRender(); /* invalidateLayer() queued a dirty-rect update — no full recomposite per frame */
   }
   function finishXf(snaps, M, label) {
     const rot = Math.atan2(M[1], M[0]), sx = Math.hypot(M[0], M[1]), sy = Math.hypot(M[2], M[3]) * (M[0] * M[3] - M[1] * M[2] < 0 ? -1 : 1);

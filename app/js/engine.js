@@ -75,10 +75,14 @@ function pooled(w, h) {
 }
 /* stack-safe scratch canvases for nested composite use */
 const _freeScratch = [], _inUseScratch = new Set();
+/* scratch canvases are handed out by size class (64-px steps) so bounds-sized buffers of varying
+   sizes are reused instead of re-allocated every frame; callers only use the (w, h) region */
 function acquire(w, h) {
-  const i = _freeScratch.findIndex(c => c.width === w && c.height === h);
+  w = Math.max(1, Math.ceil(w / 64) * 64); h = Math.max(1, Math.ceil(h / 64) * 64);
+  let best = -1, bestA = Infinity;
+  for (let i = 0; i < _freeScratch.length; i++) { const c = _freeScratch[i]; if (c.width >= w && c.height >= h) { const a = c.width * c.height; if (a < bestA && a <= w * h * 4) { bestA = a; best = i; } } }
   let c;
-  if (i >= 0) c = _freeScratch.splice(i, 1)[0];
+  if (best >= 0) c = _freeScratch.splice(best, 1)[0];
   else c = makeCanvas(w, h);
   _inUseScratch.add(c);
   return c;
@@ -86,7 +90,13 @@ function acquire(w, h) {
 function release(c) {
   if (!_inUseScratch.has(c)) return;
   _inUseScratch.delete(c);
-  if (_freeScratch.length < 10) _freeScratch.push(c);
+  if (_freeScratch.length < 12) _freeScratch.push(c);
+  else { /* keep the pool small on low-memory devices: drop the largest */ let bi = 0; for (let i = 1; i < _freeScratch.length; i++) if (_freeScratch[i].width * _freeScratch[i].height > _freeScratch[bi].width * _freeScratch[bi].height) bi = i; _freeScratch.splice(bi, 1); _freeScratch.push(c); }
+}
+/* drop cached scratch / bitmap memory (background tab, low memory) */
+function trimMemory(level) {
+  _freeScratch.length = 0; _pool.length = 0;
+  if (Doc && level === 'hard') Doc.layers.forEach(l => { if (l._bm) { l._bm = null; l._vdirty = true; } if (l._fx) { l._fx = null; l._fxdirty = true; } });
 }
 function clearCtx(g) { g.clearRect(0, 0, g.canvas.width, g.canvas.height); }
 
@@ -95,6 +105,7 @@ function clearCtx(g) { g.clearRect(0, 0, g.canvas.width, g.canvas.height); }
    ============================================================ */
 let Doc = null;
 let _uid = 1;
+let _fpCanvas = null;
 
 function createLayer(opts = {}) {
   const type = opts.type || 'raster';
@@ -104,7 +115,7 @@ function createLayer(opts = {}) {
     visible: opts.visible !== false, locked: false,
     opacity: opts.opacity ?? 1, blend: 'source-over',
     mask: null, clipped: false, effects: null, groupId: null, layerId: opts.layerId || null,
-    _pix: true, _vdirty: true, _vcache: null, _fx: null, _fxdirty: true
+    _pix: true, _vdirty: true, _vcache: null, _bm: null, _rect: null, _fx: null, _fxdirty: true
   };
   if (type === 'raster') {
     const w = opts.w || (Doc ? Doc.width : 1024), h = opts.h || (Doc ? Doc.height : 1024);
@@ -149,7 +160,7 @@ function newDocument(w, h, opts = {}) {
   return Doc;
 }
 
-function markDirty() { if (Doc) { Doc._dirty = true; } Bus.emit('draw'); }
+function markDirty() { if (Doc) { Doc._dirty = true; Doc._epoch = (Doc._epoch | 0) + 1; } Bus.emit('draw'); }
 function activeLayer() { return Doc ? Doc.layers[Doc.active] : null; }
 function layerIndex(id) { return Doc ? Doc.layers.findIndex(l => l.id === id) : -1; }
 
@@ -159,10 +170,10 @@ function rasterize(l) {
   const g = ctx2d(c);
   if (l.type === 'vector') drawShape(g, l.shape, 1);
   else if (l.type === 'text') drawText(g, l.text);
-  else if (window.VEC) { const src = layerSource(l); if (src) g.drawImage(src, 0, 0); }
+  else { g.save(); g.translate(l.x || 0, l.y || 0); paintLayerContent(g, l); g.restore(); }
   const old = l.type;
   delete l.shape; delete l.text; delete l.graph; delete l.blend; delete l.mesh; delete l.instances;
-  l.type = 'raster'; l.canvas = c; l.ctx = g; l._vcache = null;
+  l.type = 'raster'; l.canvas = c; l.ctx = g; l._vcache = null; l._bm = null; l._fx = null; l.x = 0; l.y = 0;
   l._pix = true;
   if (old !== 'raster') Bus.emit('layers');
   return l;
@@ -322,7 +333,7 @@ function shapeBounds(sh) {
     }
     case 'ellipse': return { x: sh.cx - Math.abs(sh.rx), y: sh.cy - Math.abs(sh.ry), w: Math.abs(sh.rx) * 2, h: Math.abs(sh.ry) * 2 };
     case 'line': return { x: Math.min(sh.x1, sh.x2), y: Math.min(sh.y1, sh.y2), w: Math.abs(sh.x2 - sh.x1), h: Math.abs(sh.y2 - sh.y1) };
-    case 'polygon': case 'star': return { x: sh.cx - sh.r, y: sh.cy - sh.r, w: sh.r * 2, h: sh.r * 2 };
+    case 'polygon': case 'star': { const r = Math.max(Math.abs(sh.r || 0), Math.abs(sh.r1 || 0), Math.abs(sh.r2 || 0)); return { x: sh.cx - r, y: sh.cy - r, w: r * 2, h: r * 2 }; }
     case 'path': {
       let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
       sh.anchors.forEach(a => { x0 = Math.min(x0, a.x); y0 = Math.min(y0, a.y); x1 = Math.max(x1, a.x); y1 = Math.max(y1, a.y); });
@@ -349,7 +360,7 @@ function scaleShape(sh, k) {
     case 'arc': case 'spiral': case 'polargrid': sh.cx *= k; sh.cy *= k; sh.r = (sh.r || 0) * k; break;
     case 'flare': sh.cx *= k; sh.cy *= k; sh.size = (sh.size || 0) * k; break;
     case 'line': sh.x1 *= k; sh.y1 *= k; sh.x2 *= k; sh.y2 *= k; sh.strokeWidth *= k; break;
-    case 'polygon': case 'star': sh.cx *= k; sh.cy *= k; sh.r *= k; if (sh.r2) sh.r2 *= k; break;
+    case 'polygon': case 'star': sh.cx *= k; sh.cy *= k; if (sh.r) sh.r *= k; if (sh.r1) sh.r1 *= k; if (sh.r2) sh.r2 *= k; break;
     case 'path': sh.anchors.forEach(a => { a.x *= k; a.y *= k; a.ix *= k; a.iy *= k; a.ox *= k; a.oy *= k; }); sh.strokeWidth *= k; break;
   }
 }
@@ -357,14 +368,18 @@ function hitShape(sh, x, y, tol = 6) {
   const b = shapeBounds(sh);
   if (x < b.x - tol || y < b.y - tol || x > b.x + b.w + tol || y > b.y + b.h + tol) return false;
   try {
-    const g = document.createElement('canvas').getContext('2d');
+    /* one shared 1×1 hit-test context and one Path2D per call (hover over hundreds of objects used to
+       allocate a canvas + up to three paths per object per pointer move) */
+    const g = _hitCtx || (_hitCtx = makeCanvas(1, 1).getContext('2d'));
     g.lineWidth = Math.max(tol * 2, (sh.strokeWidth || 1) + tol);
-    if (sh.kind === 'line' || (sh.kind === 'path' && !sh.closed && !sh.fill)) return g.isPointInStroke(shapePath(sh), x, y);
-    if (sh.fill && sh.fill !== 'none') { if (g.isPointInPath(shapePath(sh), x, y, fillRuleOf(sh))) return true; }
-    if (sh.stroke && sh.stroke !== 'none') return g.isPointInStroke(shapePath(sh), x, y);
-    return g.isPointInPath(shapePath(sh), x, y, fillRuleOf(sh));
+    const p = shapePath(sh);
+    if (sh.kind === 'line' || (sh.kind === 'path' && !sh.closed && !sh.fill)) return g.isPointInStroke(p, x, y);
+    if (sh.fill && sh.fill !== 'none') { if (g.isPointInPath(p, x, y, fillRuleOf(sh))) return true; }
+    if (sh.stroke && sh.stroke !== 'none') return g.isPointInStroke(p, x, y);
+    return g.isPointInPath(p, x, y, fillRuleOf(sh));
   } catch (e) { return false; }
 }
+let _hitCtx = null;
 
 /* ---------------- text ---------------- */
 function textFontStr(t) {
@@ -617,68 +632,185 @@ function textBounds(t) {
 function translateText(t, dx, dy) { t.x += dx; t.y += dy; }
 
 /* ============================================================
-   COMPOSITE
+   COMPOSITE  (v1.9.1 performance engine)
+   · vector / text objects are drawn straight into the composite (no per-object
+     document-sized bitmaps any more — 300 objects on a 2000×1400 document used to
+     allocate ~3.3 GB of canvases and froze Android)
+   · objects that need a bitmap (masks, effects, clipping, opacity / blend, complex
+     art, graphs / meshes / symbols) get a cache sized to their own bounds
+   · dirty-rect compositing: editing one object re-composites only the pixels it
+     covered before and after; every other object is culled by rectangle
    ============================================================ */
+const RECT_PAD = 4;
+function rectUnion(a, b) { if (!a) return b; if (!b) return a; const x0 = Math.min(a.x, b.x), y0 = Math.min(a.y, b.y); return { x: x0, y: y0, w: Math.max(a.x + a.w, b.x + b.w) - x0, h: Math.max(a.y + a.h, b.y + b.h) - y0 }; }
+function rectIntersects(a, b) { return !!(a && b) && a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y; }
+function rectClamp(r, W, H) { if (!r) return null; const x0 = Math.max(0, Math.floor(r.x)), y0 = Math.max(0, Math.floor(r.y)); const x1 = Math.min(W, Math.ceil(r.x + r.w)), y1 = Math.min(H, Math.ceil(r.y + r.h)); return x1 > x0 && y1 > y0 ? { x: x0, y: y0, w: x1 - x0, h: y1 - y0 } : null; }
+function docRect() { return { x: 0, y: 0, w: Doc.width, h: Doc.height }; }
+function fxPad(l) {
+  const fx = l.effects; if (!fx) return 0; let p = 0; const s = fx.shadow;
+  if (s && (s.blur || s.x || s.y)) p = Math.max(p, (s.blur || 0) * 2.5 + Math.abs(s.x || 0) + Math.abs(s.y || 0));
+  if (fx.glow && fx.glow.blur > 0) p = Math.max(p, fx.glow.blur * 2.5);
+  if (fx.stroke && fx.stroke.size > 0) p = Math.max(p, fx.stroke.size * 1.5);
+  if (fx.blur && fx.blur.radius > 0) p = Math.max(p, fx.blur.radius * 3);
+  if (fx.feather && fx.feather.radius > 0) p = Math.max(p, fx.feather.radius * 3);
+  if (fx.innerShadow || fx.innerGlow || fx.overlay) p = Math.max(p, 2);
+  return Math.ceil(p) + 2;
+}
+/* conservative content rect of a shape: anchors + handles (+ compound sub-paths), strokes, shape shadow */
+function shapeRect(sh) {
+  if (!sh) return null;
+  let b = null;
+  const K = sh.kind;
+  if (K === 'path' && sh.anchors && !sh.persp) {
+    let x0 = 1e18, y0 = 1e18, x1 = -1e18, y1 = -1e18;
+    const acc = a => { if (!a) return; const xs = [a.x, a.x + (a.ix || 0), a.x + (a.ox || 0)], ys = [a.y, a.y + (a.iy || 0), a.y + (a.oy || 0)]; for (let i = 0; i < 3; i++) { if (xs[i] < x0) x0 = xs[i]; if (xs[i] > x1) x1 = xs[i]; if (ys[i] < y0) y0 = ys[i]; if (ys[i] > y1) y1 = ys[i]; } };
+    sh.anchors.forEach(acc); (sh.subs || []).forEach(s => Array.isArray(s) && s.forEach(acc));
+    if (x0 > x1) return null;
+    b = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+  } else if (K === 'rect' || K === 'roundrect' || K === 'custom' || K === 'grid' || K === 'ellipse' || K === 'line' || K === 'polygon' || K === 'star' || K === 'arc' || K === 'spiral' || K === 'polargrid' || K === 'flare' || K === 'path') {
+    try { b = shapeBounds(sh); } catch (e) { b = null; }
+    if (b && (K === 'star' || K === 'polygon')) { const r = Math.max(sh.r || 0, sh.r1 || 0, sh.r2 || 0) * 1.05; b = rectUnion(b, { x: (sh.cx || 0) - r, y: (sh.cy || 0) - r, w: r * 2, h: r * 2 }); }
+  } else return docRect(); /* unknown kinds: never cull */
+  if (!b || !isFinite(b.x) || !isFinite(b.y) || !isFinite(b.w) || !isFinite(b.h)) return docRect();
+  let sw = (sh.stroke && sh.stroke !== 'none') ? (sh.strokeWidth || 1) : 0;
+  (sh.strokes || []).forEach(st => { if (st && st.width > sw) sw = st.width; });
+  const shd = sh.shadow ? ((sh.shadow.blur || 0) * 2 + Math.abs(sh.shadow.x || 0) + Math.abs(sh.shadow.y || 0)) : 0;
+  const pad = sw * 1.6 + RECT_PAD + shd + (sh.live ? 2 : 0);
+  return { x: b.x - pad, y: b.y - pad, w: b.w + pad * 2, h: b.h + pad * 2 };
+}
+function textRect(t) {
+  if (!t) return null;
+  let b; try { b = textBounds(t); } catch (e) { return docRect(); }
+  if (!b || !isFinite(b.x) || !isFinite(b.w)) return docRect();
+  const sz = t.size || 24; const ow = t.outline && t.outline.w ? t.outline.w * 2 : 0;
+  const shd = t.shadow ? ((t.shadow.blur || 0) * 2 + Math.abs(t.shadow.x || 0) + Math.abs(t.shadow.y || 0)) : 0;
+  const pad = sz * 0.6 + ow + shd + RECT_PAD + (t.vertical ? sz : 0);
+  return { x: b.x - pad, y: b.y - pad, w: b.w + pad * 2, h: b.h + pad * 2 };
+}
+/* document-space rect a layer can paint into (including effects); null = nothing */
+function layerRect(l) {
+  let r;
+  if (l.type === 'raster') r = { x: l.x || 0, y: l.y || 0, w: l.canvas.width, h: l.canvas.height };
+  else if (l.type === 'vector') r = shapeRect(l.shape);
+  else if (l.type === 'text') r = textRect(l.text);
+  else r = docRect();
+  if (!r) return null;
+  if (l.type !== 'raster' && (l.x || l.y)) r = { x: r.x + l.x, y: r.y + l.y, w: r.w, h: r.h };
+  const p = fxPad(l); if (p) r = { x: r.x - p, y: r.y - p, w: r.w + p * 2, h: r.h + p * 2 };
+  return r;
+}
+/* draw the plain content of a non-raster layer at document coordinates */
+function paintLayerContent(g, l) {
+  if (l.type === 'vector' && l.shape) drawShape(g, l.shape);
+  else if (l.type === 'text' && l.text) drawText(g, l.text);
+  else if (window.VEC) {
+    if (l.type === 'graph' && l.graph) window.VEC.renderGraph(g, l);
+    if (l.type === 'blend' && l.blend) window.VEC.renderBlend(g, l);
+    if (l.type === 'mesh' && l.mesh) window.VEC.renderMesh(g, l);
+    if (l.type === 'symbols' && l.instances) window.VEC.renderSymbols(g, l);
+  }
+}
+/* "complex" art is worth caching as a bitmap between edits */
+function isComplexArt(l) {
+  if (l.type === 'vector') { const s = l.shape; if (!s) return false; const n = s.anchors ? s.anchors.length + (s.subs || []).reduce((a, x) => a + (x ? x.length : 0), 0) : 0; return n > 48 || (s.fill && typeof s.fill === 'object') || (s.fills && s.fills.length > 1) || (s.strokes && s.strokes.length > 1) || !!s.persp || s.kind === 'flare'; }
+  if (l.type === 'text') { const t = l.text; if (!t) return false; return (t.content || '').length > 48 || !!(t.curved && t.curved.enabled) || !!t.shadow || !!(t.outline && t.outline.w) || (t.columns || 0) > 1; }
+  return true; /* graphs, blends, meshes, symbols */
+}
+function needsBitmap(l) {
+  return l.type === 'raster' || hasEffects(l) || (l.mask && l.mask.enabled) || l.clipped || l.opacity < 1 || (l.blend && l.blend !== 'source-over') || isComplexArt(l);
+}
+/* bounds-sized bitmap of a layer: { c, x, y, w, h } in document space (raster layers return their own canvas) */
+function layerBitmap(l) {
+  if (l.type === 'raster') return { c: l.canvas, x: l.x || 0, y: l.y || 0, w: l.canvas.width, h: l.canvas.height };
+  const r0 = layerRect(l);
+  const r = r0 ? rectClamp({ x: r0.x - 2, y: r0.y - 2, w: r0.w + 4, h: r0.h + 4 }, Doc.width, Doc.height) : null;
+  if (!r) { l._bm = null; l._vdirty = false; return null; }
+  let bm = l._bm;
+  if (!bm || l._vdirty || bm.x !== r.x || bm.y !== r.y || bm.w !== r.w || bm.h !== r.h) {
+    if (!bm || bm.c.width !== r.w || bm.c.height !== r.h) bm = { c: makeCanvas(r.w, r.h) };
+    bm.x = r.x; bm.y = r.y; bm.w = r.w; bm.h = r.h;
+    const g = ctx2d(bm.c); g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, r.w, r.h);
+    g.translate(-r.x + (l.type !== 'raster' ? (l.x || 0) : 0), -r.y + (l.type !== 'raster' ? (l.y || 0) : 0));
+    paintLayerContent(g, l);
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    l._bm = bm; l._vdirty = false; l._fxdirty = true;
+  }
+  return bm;
+}
+/* legacy API: a document-sized rendering of a non-raster layer. Rendered on demand and NOT cached —
+   use layerBitmap() in hot paths. */
 function layerSource(l) {
   if (l.type === 'raster') return l.canvas;
-  if (!l._vcache || l._vdirty) {
-    if (!l._vcache || l._vcache.width !== Doc.width || l._vcache.height !== Doc.height) l._vcache = makeCanvas(Doc.width, Doc.height);
-    const g = ctx2d(l._vcache); clearCtx(g);
-    if (l.type === 'vector' && l.shape) drawShape(g, l.shape);
-    if (l.type === 'text' && l.text) drawText(g, l.text);
-    if (window.VEC) {
-      if (l.type === 'graph' && l.graph) window.VEC.renderGraph(g, l);
-      if (l.type === 'blend' && l.blend) window.VEC.renderBlend(g, l);
-      if (l.type === 'mesh' && l.mesh) window.VEC.renderMesh(g, l);
-      if (l.type === 'symbols' && l.instances) window.VEC.renderSymbols(g, l);
-    }
-    l._vdirty = false;
-  }
-  return l._vcache;
+  const c = makeCanvas(Doc.width, Doc.height); const g = ctx2d(c);
+  g.translate(l.x || 0, l.y || 0); paintLayerContent(g, l);
+  return c;
 }
-function invalidateLayer(l) { l._pix = true; l._vdirty = true; l._fxdirty = true; markDirty(); }
+function invalidateLayer(l, opts) {
+  if (!l) return;
+  l._pix = true; l._vdirty = true; l._fxdirty = true; if (!(opts && opts.moved)) l._rev = (l._rev | 0) + 1;
+  if (Doc) { if (!Doc._dirty) { addDirtyRect(l._rect); (Doc._dirtyLayers || (Doc._dirtyLayers = new Set())).add(l); } }
+  Bus.emit('draw');
+}
+function addDirtyRect(r) {
+  if (!Doc || Doc._dirty) return;
+  if (!r) { Doc._dirty = true; Doc._dirtyRect = null; return; }
+  Doc._dirtyRect = rectUnion(Doc._dirtyRect, r);
+}
+/* public: a region of the document changed (brush dabs, pixel edits) */
+function markDirtyRect(x, y, w, h) {
+  if (!Doc) return;
+  if (!Doc._dirty) { if (w == null) Doc._dirty = true; else Doc._dirtyRect = rectUnion(Doc._dirtyRect, { x, y, w, h }); }
+  Bus.emit('draw');
+}
 
-function maskedSource(l, owned) {
-  let src = layerSource(l);
+/* bitmap with the layer mask applied; `owned` collects scratch canvases to release */
+function maskedBitmap(l, owned) {
+  const bm = layerBitmap(l); if (!bm) return null;
   if (l.mask && l.mask.enabled) {
-    const t = acquire(Doc.width, Doc.height); if (owned) owned.push(t);
-    const g = ctx2d(t);
-    clearCtx(g); g.drawImage(src, 0, 0);
+    const t = acquire(bm.w, bm.h); if (owned) owned.push(t);
+    const g = ctx2d(t); g.setTransform(1, 0, 0, 1, 0, 0); g.globalCompositeOperation = 'source-over'; g.clearRect(0, 0, t.width, t.height);
+    g.drawImage(bm.c, 0, 0, bm.w, bm.h, 0, 0, bm.w, bm.h);
     g.globalCompositeOperation = 'destination-in';
-    g.drawImage(l.mask.canvas, 0, 0);
+    g.drawImage(l.mask.canvas, -bm.x, -bm.y);
     g.globalCompositeOperation = 'source-over';
-    return t;
+    return { c: t, x: bm.x, y: bm.y, w: bm.w, h: bm.h };
   }
-  return src;
+  return bm;
 }
-function silhouette(src, color) {
-  const t = makeCanvas(src.width, src.height); const g = ctx2d(t);
-  g.drawImage(src, 0, 0); g.globalCompositeOperation = 'source-in';
-  g.fillStyle = color; g.fillRect(0, 0, t.width, t.height);
+function silhouetteOf(bm, color) {
+  const t = makeCanvas(bm.w, bm.h); const g = ctx2d(t);
+  g.drawImage(bm.c, 0, 0, bm.w, bm.h, 0, 0, bm.w, bm.h); g.globalCompositeOperation = 'source-in';
+  g.fillStyle = color; g.fillRect(0, 0, bm.w, bm.h);
   return t;
 }
-function effectsCanvas(l, src) {
-  if (!l._fx || l._fx.width !== Doc.width) { l._fx = makeCanvas(Doc.width, Doc.height); l._fxdirty = true; }
-  if (!l._fxdirty) return l._fx;
-  const E = l._fx, g = ctx2d(E); clearCtx(g);
+/* layer effects rendered into a bounds-sized bitmap (cached until the layer changes) */
+function effectsBitmap(l, bm) {
+  const pad = fxPad(l);
+  const W = bm.w + pad * 2, Hh = bm.h + pad * 2;
+  if (!l._fx || l._fx.c.width !== W || l._fx.c.height !== Hh) { l._fx = { c: makeCanvas(W, Hh) }; l._fxdirty = true; }
+  const E = l._fx; E.x = bm.x - pad; E.y = bm.y - pad; E.w = W; E.h = Hh;
+  if (!l._fxdirty && E.srcC === bm.c && E.srcX === bm.x && E.srcY === bm.y) return E;
+  E.srcC = bm.c; E.srcX = bm.x; E.srcY = bm.y;
+  const g = ctx2d(E.c); g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, W, Hh);
   const fx = l.effects || {};
-  const sil = () => silhouette(src, '#000');
+  const src = bm.c, sw = bm.w, sh = bm.h;
+  const drawSrc = (gg, dx, dy) => gg.drawImage(src, 0, 0, sw, sh, dx, dy, sw, sh);
   if (fx.shadow && (fx.shadow.blur || fx.shadow.x || fx.shadow.y)) {
-    const s = silhouette(src, fx.shadow.color || 'rgba(0,0,0,.6)');
+    const s = silhouetteOf(bm, fx.shadow.color || 'rgba(0,0,0,.6)');
     g.save(); g.filter = `blur(${fx.shadow.blur || 0}px)`; g.globalAlpha = fx.shadow.opacity ?? .6;
-    g.drawImage(s, l.x + (fx.shadow.x || 0), l.y + (fx.shadow.y || 0)); g.restore();
+    g.drawImage(s, pad + (fx.shadow.x || 0), pad + (fx.shadow.y || 0)); g.restore();
   }
   if (fx.glow && fx.glow.blur > 0) {
-    const s = silhouette(src, fx.glow.color || '#ffffff');
+    const s = silhouetteOf(bm, fx.glow.color || '#ffffff');
     g.save(); g.filter = `blur(${fx.glow.blur}px)`; g.globalAlpha = fx.glow.opacity ?? .7;
-    g.drawImage(s, l.x, l.y); g.drawImage(s, l.x, l.y); g.restore();
+    g.drawImage(s, pad, pad); g.drawImage(s, pad, pad); g.restore();
   }
   if (fx.stroke && fx.stroke.size > 0) {
     const w = fx.stroke.size;
-    const s = silhouette(src, fx.stroke.color || '#000');
+    const s = silhouetteOf(bm, fx.stroke.color || '#000');
     g.save(); g.globalAlpha = fx.stroke.opacity ?? 1;
     const dirs = [[w, 0], [-w, 0], [0, w], [0, -w], [w * .7, w * .7], [-w * .7, w * .7], [w * .7, -w * .7], [-w * .7, -w * .7]];
-    dirs.forEach(([dx, dy]) => g.drawImage(s, l.x + dx, l.y + dy));
+    dirs.forEach(([dx, dy]) => g.drawImage(s, pad + dx, pad + dy));
     g.restore();
   }
   /* main pixels — optionally blurred / feathered */
@@ -686,25 +818,25 @@ function effectsCanvas(l, src) {
     g.save();
     if (fx.blur && fx.blur.radius > 0) g.filter = `blur(${fx.blur.radius}px)`;
     if (fx.feather && fx.feather.radius > 0) {
-      const t = makeCanvas(src.width, src.height), tg = ctx2d(t);
-      tg.filter = `blur(${fx.feather.radius}px)`; tg.drawImage(silhouette(src, '#000'), 0, 0); tg.filter = 'none';
-      tg.globalCompositeOperation = 'source-in'; tg.drawImage(src, 0, 0);
-      g.drawImage(t, l.x, l.y);
-    } else g.drawImage(src, l.x, l.y);
+      const t = makeCanvas(sw, sh), tg = ctx2d(t);
+      tg.filter = `blur(${fx.feather.radius}px)`; tg.drawImage(silhouetteOf(bm, '#000'), 0, 0); tg.filter = 'none';
+      tg.globalCompositeOperation = 'source-in'; drawSrc(tg, 0, 0);
+      g.drawImage(t, pad, pad);
+    } else drawSrc(g, pad, pad);
     g.restore();
-  } else g.drawImage(src, l.x, l.y);
+  } else drawSrc(g, pad, pad);
   if (fx.overlay && fx.overlay.color) {
-    const s = silhouette(src, fx.overlay.color);
-    g.save(); g.globalAlpha = fx.overlay.opacity ?? 1; g.drawImage(s, l.x, l.y); g.restore();
+    const s = silhouetteOf(bm, fx.overlay.color);
+    g.save(); g.globalAlpha = fx.overlay.opacity ?? 1; g.drawImage(s, pad, pad); g.restore();
   }
   const inner = (spec, dx, dy, color, op) => {
-    const inv = makeCanvas(src.width, src.height), ig = ctx2d(inv);
-    ig.fillStyle = color; ig.fillRect(0, 0, inv.width, inv.height);
-    ig.globalCompositeOperation = 'destination-out'; ig.drawImage(src, 0, 0);
-    const t = makeCanvas(src.width, src.height), tg = ctx2d(t);
+    const inv = makeCanvas(sw, sh), ig = ctx2d(inv);
+    ig.fillStyle = color; ig.fillRect(0, 0, sw, sh);
+    ig.globalCompositeOperation = 'destination-out'; drawSrc(ig, 0, 0);
+    const t = makeCanvas(sw, sh), tg = ctx2d(t);
     tg.filter = `blur(${spec.blur || 0}px)`; tg.drawImage(inv, dx, dy); tg.filter = 'none';
-    tg.globalCompositeOperation = 'destination-in'; tg.drawImage(src, 0, 0);
-    g.save(); g.globalAlpha = op; g.drawImage(t, l.x, l.y); g.restore();
+    tg.globalCompositeOperation = 'destination-in'; drawSrc(tg, 0, 0);
+    g.save(); g.globalAlpha = op; g.drawImage(t, pad, pad); g.restore();
   };
   if (fx.innerShadow && (fx.innerShadow.blur || fx.innerShadow.x || fx.innerShadow.y))
     inner(fx.innerShadow, fx.innerShadow.x || 0, fx.innerShadow.y || 0, fx.innerShadow.color || '#000', fx.innerShadow.opacity ?? .6);
@@ -713,37 +845,71 @@ function effectsCanvas(l, src) {
   l._fxdirty = false;
   return E;
 }
+/* legacy name kept for callers: returns a document-sized canvas with the layer's effects applied */
+function effectsCanvas(l, src) {
+  const bm = src && src !== l.canvas ? { c: src, x: 0, y: 0, w: src.width, h: src.height } : layerBitmap(l);
+  const E = effectsBitmap(l, bm); const c = makeCanvas(Doc.width, Doc.height); ctx2d(c).drawImage(E.c, E.x, E.y); return c;
+}
 function hasEffects(l) {
   const fx = l.effects; if (!fx) return false;
   return !!((fx.shadow && (fx.shadow.blur || fx.shadow.x || fx.shadow.y)) || (fx.glow && fx.glow.blur > 0) || (fx.stroke && fx.stroke.size > 0) ||
     (fx.blur && fx.blur.radius > 0) || (fx.feather && fx.feather.radius > 0) || (fx.overlay && fx.overlay.color) ||
     (fx.innerShadow && (fx.innerShadow.blur || fx.innerShadow.x || fx.innerShadow.y)) || (fx.innerGlow && fx.innerGlow.blur > 0));
 }
-function drawLayerInto(g, l) {
-  if (!l.visible || l.opacity <= 0) return;
-  const owned = [];
-  let src = maskedSource(l, owned);
+function blitBitmap(g, bm, clip) {
+  if (!bm) return;
+  if (clip) {
+    const x0 = Math.max(bm.x, clip.x), y0 = Math.max(bm.y, clip.y), x1 = Math.min(bm.x + bm.w, clip.x + clip.w), y1 = Math.min(bm.y + bm.h, clip.y + clip.h);
+    if (x1 <= x0 || y1 <= y0) return;
+    g.drawImage(bm.c, x0 - bm.x, y0 - bm.y, x1 - x0, y1 - y0, x0, y0, x1 - x0, y1 - y0);
+  } else g.drawImage(bm.c, 0, 0, bm.w, bm.h, bm.x, bm.y, bm.w, bm.h);
+}
+/* composite one layer into g (document space). `clip` = rect being updated (culling) */
+function drawLayerInto(g, l, clip) {
+  if (!l.visible || l.opacity <= 0) { l._rect = null; return; }
+  const rect = layerRect(l); l._rect = rect;
+  if (!rect) return;
+  if (clip && !rectIntersects(rect, clip)) return;
   const useFx = hasEffects(l);
+  /* fast path: plain vector / text art is painted straight into the composite */
+  if (!needsBitmap(l)) {
+    g.save();
+    if (clip) { g.beginPath(); g.rect(clip.x, clip.y, clip.w, clip.h); g.clip(); }
+    if (l.x || l.y) g.translate(l.x, l.y);
+    paintLayerContent(g, l);
+    g.restore();
+    return;
+  }
+  const owned = [];
+  const src = maskedBitmap(l, owned);
+  if (!src) { owned.forEach(release); return; }
   let drawn = false;
   if (l.clipped) {
     const idx = Doc.layers.indexOf(l);
     const base = idx > 0 ? Doc.layers[idx - 1] : null;
     if (base) {
-      const bsrc = maskedSource(base, owned);
-      const t = acquire(Doc.width, Doc.height); owned.push(t);
-      const tg = ctx2d(t); clearCtx(tg);
-      tg.drawImage(useFx ? effectsCanvas(l, src) : src, 0, 0);
-      tg.globalCompositeOperation = 'destination-in';
-      tg.drawImage(bsrc, 0, 0);
-      tg.globalCompositeOperation = 'source-over';
-      g.save(); g.globalAlpha = l.opacity; g.globalCompositeOperation = l.blend;
-      g.drawImage(t, 0, 0); g.restore(); drawn = true;
+      const bsrc = maskedBitmap(base, owned);
+      const content = useFx ? effectsBitmap(l, src) : src;
+      if (bsrc) {
+        /* intersection area only */
+        const x0 = Math.max(content.x, bsrc.x), y0 = Math.max(content.y, bsrc.y), x1 = Math.min(content.x + content.w, bsrc.x + bsrc.w), y1 = Math.min(content.y + content.h, bsrc.y + bsrc.h);
+        if (x1 > x0 && y1 > y0) {
+          const w = x1 - x0, h = y1 - y0; const t = acquire(w, h); owned.push(t);
+          const tg = ctx2d(t); tg.setTransform(1, 0, 0, 1, 0, 0); tg.globalCompositeOperation = 'source-over'; tg.clearRect(0, 0, t.width, t.height);
+          tg.drawImage(content.c, x0 - content.x, y0 - content.y, w, h, 0, 0, w, h);
+          tg.globalCompositeOperation = 'destination-in';
+          tg.drawImage(bsrc.c, x0 - bsrc.x, y0 - bsrc.y, w, h, 0, 0, w, h);
+          tg.globalCompositeOperation = 'source-over';
+          g.save(); g.globalAlpha = l.opacity; g.globalCompositeOperation = l.blend;
+          blitBitmap(g, { c: t, x: x0, y: y0, w, h }, clip); g.restore();
+        }
+      }
+      drawn = true;
     }
   }
   if (!drawn) {
     g.save(); g.globalAlpha = l.opacity; g.globalCompositeOperation = l.blend;
-    if (useFx) g.drawImage(effectsCanvas(l, src), 0, 0);
-    else g.drawImage(src, l.x, l.y);
+    blitBitmap(g, useFx ? effectsBitmap(l, src) : src, clip);
     g.restore();
   }
   owned.forEach(release);
@@ -751,12 +917,25 @@ function drawLayerInto(g, l) {
 function getComposite() {
   if (!Doc) return null;
   if (!Doc._comp || Doc._comp.width !== Doc.width || Doc._comp.height !== Doc.height) {
-    Doc._comp = makeCanvas(Doc.width, Doc.height); Doc._dirty = true;
+    Doc._comp = makeCanvas(Doc.width, Doc.height); Doc._dirty = true; Doc._dirtyRect = null;
   }
-  if (!Doc._dirty) return Doc._comp;
-  const g = ctx2d(Doc._comp); clearCtx(g);
-  drawRun(g, Doc.layers, 0, Doc.layers.length, 0, new Map());
-  Doc._dirty = false;
+  /* layers invalidated since the last composite add their NEW rect to the dirty region */
+  if (!Doc._dirty && Doc._dirtyLayers && Doc._dirtyLayers.size) {
+    Doc._dirtyLayers.forEach(l => { if (Doc.layers.includes(l)) { if (l.visible && l.opacity > 0) addDirtyRect(layerRect(l) || null); } });
+  }
+  if (Doc._dirtyLayers) Doc._dirtyLayers.clear();
+  if (!Doc._dirty && !Doc._dirtyRect) return Doc._comp;
+  const g = ctx2d(Doc._comp); g.setTransform(1, 0, 0, 1, 0, 0);
+  const clip = Doc._dirty ? null : rectClamp(Doc._dirtyRect, Doc.width, Doc.height);
+  const t0 = performance.now();
+  if (clip) {
+    g.save(); g.beginPath(); g.rect(clip.x, clip.y, clip.w, clip.h); g.clip(); g.clearRect(clip.x, clip.y, clip.w, clip.h);
+    drawRun(g, Doc.layers, 0, Doc.layers.length, 0, new Map(), clip);
+    g.restore();
+  } else if (!Doc._dirty && !clip) { /* dirty region fell outside the document: nothing to do */ }
+  else { clearCtx(g); drawRun(g, Doc.layers, 0, Doc.layers.length, 0, new Map(), null); }
+  Perf.note(clip ? 'composite.partial' : 'composite.full', performance.now() - t0);
+  Doc._dirty = false; Doc._dirtyRect = null;
   return Doc._comp;
 }
 /* container chain of an object: [layer container?, root group, …, innermost group] (ids) */
@@ -769,31 +948,76 @@ function containerChain(l) {
 /* composite a contiguous run of layers, nesting containers (Layers panel layers → groups → sub-groups).
    Each container applies its own visibility, opacity and blend mode to its members as a whole. */
 let EXPORT_MODE = false; /* true while flattening for export: non-printing layers are skipped */
-function drawRun(g, layers, i, j, depth, cache) {
+function drawRun(g, layers, i, j, depth, cache, clip) {
   const chain = l => { let c = cache.get(l); if (!c) { c = containerChain(l); cache.set(l, c); } return c; };
   while (i < j) {
     const l = layers[i];
     const key = chain(l)[depth];
-    if (!key) { drawLayerInto(g, l); i++; continue; }
+    if (!key) { const a0 = Perf.enabled ? performance.now() : 0; drawLayerInto(g, l, clip); if (Perf.enabled) Perf.note('layer.' + l.type + (l._bm ? '.bm' : '') + (hasEffects(l) ? '.fx' : ''), performance.now() - a0); i++; continue; }
     let k = i; while (k < j && chain(layers[k])[depth] === key) k++;
     const grp = Doc.groups[key];
     /* groups created by Ctrl+G / Pathfinder / SVG import have no visible / opacity fields — treat as visible, opaque */
     const gOpacity = grp.opacity == null ? 1 : grp.opacity;
     const blend = grp.blend && grp.blend !== 'source-over' ? grp.blend : null;
     if (grp.visible !== false && gOpacity > 0 && !(EXPORT_MODE && grp.kind === 'layer' && grp.print === false)) {
-      if (grp.kind === 'layer' && gOpacity >= 1 && !blend) drawRun(g, layers, i, k, depth + 1, cache); /* plain layer: no extra buffer */
+      /* a container needs its own buffer only when it is composited as a whole (opacity / blend mode), paints
+         Live Paint, or isolates a member blend mode; plain layers and plain groups draw straight through */
+      let direct = gOpacity >= 1 && !blend && !grp.livePaint;
+      if (direct && grp.kind !== 'layer') { for (let m = i; m < k; m++) { const ml = layers[m]; if (ml.blend && ml.blend !== 'source-over' && ml.visible) { direct = false; break; } } }
+      if (direct) drawRun(g, layers, i, k, depth + 1, cache, clip);
       else {
-        const t = acquire(Doc.width, Doc.height);
-        const tg = ctx2d(t); clearCtx(tg);
-        if (grp.livePaint && window.LivePaint) window.LivePaint.render(tg, key, layers.slice(i, k), drawLayerInto);
-        else drawRun(tg, layers, i, k, depth + 1, cache);
-        g.save(); g.globalAlpha = gOpacity; if (blend) g.globalCompositeOperation = blend; g.drawImage(t, 0, 0); g.restore();
+        /* buffer only the region being updated ∩ the members' extent */
+        let area = clip || docRect();
+        if (!grp.livePaint) { let u = null; for (let m = i; m < k; m++) { const ml = layers[m]; if (ml.visible && ml.opacity > 0) u = rectUnion(u, layerRect(ml)); } area = u ? rectClamp({ x: Math.max(area.x, u.x), y: Math.max(area.y, u.y), w: Math.min(area.x + area.w, u.x + u.w) - Math.max(area.x, u.x), h: Math.min(area.y + area.h, u.y + u.h) - Math.max(area.y, u.y) }, Doc.width, Doc.height) : null; }
+        if (!area) { i = k; continue; }
+        const t = acquire(area.w, area.h);
+        const tg = ctx2d(t); tg.setTransform(1, 0, 0, 1, 0, 0); tg.globalCompositeOperation = 'source-over'; tg.globalAlpha = 1; tg.clearRect(0, 0, t.width, t.height);
+        tg.translate(-area.x, -area.y);
+        if (grp.livePaint && window.LivePaint) window.LivePaint.render(tg, key, layers.slice(i, k), (gg, ll) => drawLayerInto(gg, ll, clip));
+        else drawRun(tg, layers, i, k, depth + 1, cache, area);
+        tg.setTransform(1, 0, 0, 1, 0, 0);
+        g.save(); g.globalAlpha = gOpacity; if (blend) g.globalCompositeOperation = blend;
+        g.drawImage(t, 0, 0, area.w, area.h, area.x, area.y, area.w, area.h); g.restore();
         release(t);
       }
     }
     i = k;
   }
 }
+/* layer thumbnail (Layers panel): the whole document area scaled into `cv`, drawn from the bounds-sized
+   bitmap / direct paint — never allocates a document-sized canvas. Cached by a cheap content key. */
+function layerThumbKey(l) {
+  if (l.type === 'raster') return 'r' + (l._rev || 0) + ':' + l.x + ',' + l.y + ':' + l.canvas.width + 'x' + l.canvas.height;
+  if (l.type === 'vector') { const r = l._rect || layerRect(l); return 'v' + (l._rev || 0) + ':' + (r ? [r.x | 0, r.y | 0, r.w | 0, r.h | 0].join(',') : '-') + ':' + (l.shape ? (l.shape.fill && typeof l.shape.fill === 'string' ? l.shape.fill : 'g') + (l.shape.stroke || '') + (l.shape.kind || '') : ''); }
+  if (l.type === 'text') return 't' + (l._rev || 0) + ':' + (l.text ? l.text.content + '|' + l.text.x + ',' + l.text.y + '|' + l.text.size + '|' + l.text.color : '');
+  return 'o' + (l._rev || 0) + ':' + (l._vdirty ? 'd' : 'c');
+}
+function drawLayerThumb(cv, l, force) {
+  if (!Doc || !cv) return false;
+  const key = layerThumbKey(l) + ':' + Doc.width + 'x' + Doc.height + ':' + cv.width;
+  if (!force && cv._thumbKey === key) return false;
+  cv._thumbKey = key;
+  const g = cv.getContext('2d'); g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, cv.width, cv.height);
+  try {
+    const k = Math.min(cv.width / Doc.width, cv.height / Doc.height);
+    const ox = (cv.width - Doc.width * k) / 2, oy = (cv.height - Doc.height * k) / 2;
+    if (l.type === 'raster') { g.drawImage(l.canvas, ox + (l.x || 0) * k, oy + (l.y || 0) * k, l.canvas.width * k, l.canvas.height * k); return true; }
+    if (l._bm && !l._vdirty) { const bm = l._bm; g.drawImage(bm.c, 0, 0, bm.w, bm.h, ox + bm.x * k, oy + bm.y * k, bm.w * k, bm.h * k); return true; }
+    g.save(); g.translate(ox, oy); g.scale(k, k); g.translate(l.x || 0, l.y || 0);
+    if (l.type === 'vector' || l.type === 'text') paintLayerContent(g, l);
+    else { const bm = layerBitmap(l); if (bm) g.drawImage(bm.c, 0, 0, bm.w, bm.h, bm.x - (l.x || 0), bm.y - (l.y || 0), bm.w, bm.h); }
+    g.restore();
+  } catch (e) { g.setTransform(1, 0, 0, 1, 0, 0); }
+  return true;
+}
+/* ---- lightweight performance counters (Help › Performance / tests) ---- */
+const Perf = {
+  stats: {}, enabled: true,
+  note(k, ms) { if (!this.enabled) return; const s = this.stats[k] || (this.stats[k] = { n: 0, ms: 0, max: 0, last: 0 }); s.n++; s.ms += ms; s.last = ms; if (ms > s.max) s.max = ms; },
+  reset() { this.stats = {}; },
+  report() { const o = {}; Object.entries(this.stats).forEach(([k, s]) => { o[k] = { n: s.n, avg: +(s.ms / s.n).toFixed(2), max: +s.max.toFixed(2), last: +s.last.toFixed(2) }; }); return o; },
+  memory() { let bm = 0, fx = 0, ras = 0, n = 0; if (Doc) Doc.layers.forEach(l => { if (l.type === 'raster') ras += l.canvas.width * l.canvas.height * 4; if (l._bm) { bm += l._bm.c.width * l._bm.c.height * 4; n++; } if (l._fx) fx += l._fx.c.width * l._fx.c.height * 4; if (l.mask) ras += l.mask.canvas.width * l.mask.canvas.height * 4; }); return { rasterMB: +(ras / 1048576).toFixed(1), bitmapCacheMB: +(bm / 1048576).toFixed(1), bitmapCaches: n, effectsMB: +(fx / 1048576).toFixed(1), scratch: _freeScratch.length + _inUseScratch.size, historyMB: +(History.bytes / 1048576).toFixed(1), jsHeapMB: performance.memory ? +(performance.memory.usedJSHeapSize / 1048576).toFixed(0) : null }; }
+};
 
 /* pick colour from composite */
 function pickColorAt(x, y) {
@@ -805,10 +1029,10 @@ function pickColorAt(x, y) {
   return rgbToHex(d[0], d[1], d[2]);
 }
 function sampleLayerAt(l, x, y) {
-  const s = l.type === 'raster' ? l.canvas : layerSource(l);
-  x = Math.floor(x - l.x); y = Math.floor(y - l.y);
-  if (x < 0 || y < 0 || x >= s.width || y >= s.height) return null;
-  const d = ctx2d(s).getImageData(x, y, 1, 1).data;
+  const bm = layerBitmap(l); if (!bm) return null;
+  x = Math.floor(x - bm.x); y = Math.floor(y - bm.y);
+  if (x < 0 || y < 0 || x >= bm.w || y >= bm.h) return null;
+  const d = ctx2d(bm.c).getImageData(x, y, 1, 1).data;
   return { r: d[0], g: d[1], b: d[2], a: d[3] };
 }
 
@@ -980,9 +1204,16 @@ function inSelection(x, y) {
    ============================================================ */
 const History = {
   entries: [], idx: -1, bytes: 0, _base: null,
-
+  /* pixel snapshots are shared between entries by reference: a raster layer is read back (getImageData,
+     ~11 MB on a 2000×1400 document) only when its pixels changed since the previous snapshot. A 48-px
+     fingerprint catches edits that forgot to flag the layer. `bytes` counts each snapshot once. */
+  _refs: new Map(),
+  _addRef(px) { if (!px) return; const n = (this._refs.get(px) || 0) + 1; this._refs.set(px, n); if (n === 1) this.bytes += px.data.length; },
+  _delRef(px) { if (!px) return; const n = (this._refs.get(px) || 0) - 1; if (n <= 0) { this._refs.delete(px); this.bytes -= px.data.length; } else this._refs.set(px, n); },
+  _refEntry(st, d) { (st.layers || []).forEach(L => { d < 0 ? (this._delRef(L.pix), this._delRef(L.maskPix)) : (this._addRef(L.pix), this._addRef(L.maskPix)); }); if (st.sel && st.sel.data) this.bytes += d * st.sel.data.data.length; },
   reset() {
-    this.entries = []; this.idx = -1; this.bytes = 0;
+    this.entries = []; this.idx = -1; this.bytes = 0; this._refs = new Map();
+    if (Doc) Doc.layers.forEach(l => { l._snap = null; l._msnap = null; l._fp = null; l._snapRev = -1; l._pix = true; });
     this.push('Initial');
   },
   stateSize(s) {
@@ -990,6 +1221,33 @@ const History = {
     (s.layers || []).forEach(L => { n += (L.pix ? L.pix.data.length : 0) + (L.maskPix ? L.maskPix.data.length : 0) + 400; });
     n += s.sel && s.sel.data ? s.sel.data.data.length : 0;
     return n;
+  },
+  /* box-filtered fingerprint (repeated 2× halving = exact 2×2 averages) — detects single-pixel edits on
+     layers whose tool forgot to flag `_pix`; ~1 ms for a 2000×1400 layer instead of a 11 MB read-back */
+  _fingerprint(c) {
+    const w = c.width, h = c.height; const sc = Math.max(2, Math.ceil(Math.max(w, h) / 512));
+    const nw = Math.max(1, Math.ceil(w / sc)), nh = Math.max(1, Math.ceil(h / sc));
+    const dst = acquire(nw, nh); const g = ctx2d(dst); g.setTransform(1, 0, 0, 1, 0, 0); g.globalCompositeOperation = 'source-over';
+    g.clearRect(0, 0, nw, nh); g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high';
+    g.drawImage(c, 0, 0, w, h, 0, 0, nw, nh);
+    const data = ctx2d(dst).getImageData(0, 0, nw, nh).data; release(dst);
+    return data;
+  },
+  _sameFp(a, b) { if (!a || !b || a.length !== b.length) return false; for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false; return true; },
+  _rasterSnap(l) {
+    let changed = l._pix || !l._snap || l._snapRev !== l._rev || l._snap.width !== l.canvas.width || l._snap.height !== l.canvas.height;
+    /* a full markDirty() since the last snapshot means "something was painted somewhere" — verify by fingerprint;
+       pure vector/text/property edits (dirty-rect path) leave the epoch alone and need no pixel read at all */
+    if (!changed && (this._verify || l._snapEpoch !== Doc._epoch)) { const fp = this._fingerprint(l.canvas); if (!this._sameFp(fp, l._fp)) { changed = true; l._fp = fp; } }
+    if (changed) { l._snap = ctx2d(l.canvas).getImageData(0, 0, l.canvas.width, l.canvas.height); l._fp = this._fingerprint(l.canvas); l._snapRev = l._rev; }
+    l._snapEpoch = Doc._epoch;
+    return l._snap;
+  },
+  _maskSnap(l) {
+    if (!l.mask) { l._msnap = null; return null; }
+    const c = l.mask.canvas;
+    if (l._pix || !l._msnap || l._msnap.width !== c.width || l._msnap.height !== c.height) l._msnap = ctx2d(c).getImageData(0, 0, c.width, c.height);
+    return l._msnap;
   },
   capture() {
     const st = {
@@ -1006,12 +1264,11 @@ const History = {
         if (l.type === 'vector') o.shape = JSON.parse(JSON.stringify(l.shape));
         if (l.type === 'text') o.text = JSON.parse(JSON.stringify(l.text));
         if (l.graph) o.graph = JSON.parse(JSON.stringify(l.graph));
-        if (l.blend) o.blend = JSON.parse(JSON.stringify(l.blend));
+        if (l.blend && typeof l.blend === 'object') o.blend = JSON.parse(JSON.stringify(l.blend));
         if (l.mesh) o.mesh = JSON.parse(JSON.stringify(l.mesh));
         if (l.instances) o.instances = JSON.parse(JSON.stringify(l.instances));
-        if (l.type === 'raster' && l._pix) o.pix = ctx2d(l.canvas).getImageData(0, 0, l.canvas.width, l.canvas.height);
-        if (l.mask && l._pix) o.maskPix = ctx2d(l.mask.canvas).getImageData(0, 0, l.mask.canvas.width, l.mask.canvas.height);
-        if (l.mask) o.hasMask = true, o.maskEnabled = l.mask.enabled;
+        if (l.type === 'raster') o.pix = this._rasterSnap(l);
+        if (l.mask) { o.maskPix = this._maskSnap(l); o.hasMask = true; o.maskEnabled = l.mask.enabled; }
         return o;
       }),
       sel: Sel._pix ? (Sel.mask ? Sel.serialize() : null) : undefined,
@@ -1025,74 +1282,57 @@ const History = {
   },
   push(label = 'Edit') {
     if (!Doc) return;
+    const t0 = performance.now();
     if (this.idx < this.entries.length - 1) {
-      for (let i = this.idx + 1; i < this.entries.length; i++) this.bytes -= this.stateSize(this.entries[i]);
+      for (let i = this.idx + 1; i < this.entries.length; i++) this._refEntry(this.entries[i], -1);
       this.entries.length = this.idx + 1;
     }
     const st = this.capture();
     st.label = label;
-    /* structural change → full pixel snapshot for safety */
     this.entries.push(st);
     this.idx = this.entries.length - 1;
-    this.bytes += this.stateSize(st);
+    this._refEntry(st, +1);
     Doc.layers.forEach(l => l._pix = false);
     Sel._pix = false;
     this.evict();
+    Perf.note('history.push', performance.now() - t0);
     Bus.emit('history');
   },
-  /* push with all pixels (structural ops) */
+  /* structural ops: every raster layer gets a snapshot in this entry (shared when unchanged) */
   pushFull(label) {
-    Doc.layers.forEach(l => l._pix = true);
-    Sel._pix = true;
-    this.push(label);
+    Sel._pix = true; this._verify = true;
+    try { this.push(label); } finally { this._verify = false; }
   },
   evict() {
-    while (this.bytes > Settings.historyBudget && this.entries.length > 3) {
+    const budget = Settings.historyBudget;
+    while (this.bytes > budget && this.entries.length > 3) {
       const dropped = this.entries.shift();
-      this.bytes -= this.stateSize(dropped);
+      this._refEntry(dropped, -1);
       this.idx--;
-      /* merge missing pixels forward so restore can always find them */
-      const next = this.entries[0];
-      if (next) {
-        dropped.layers.forEach((dl, i) => {
-          const nl = next.layers.find(x => x.id === dl.id);
-          if (nl && dl.pix && !nl.pix) nl.pix = dl.pix;
-          if (nl && dl.maskPix && !nl.maskPix) nl.maskPix = dl.maskPix;
-        });
-        if (Object.prototype.hasOwnProperty.call(dropped, 'sel') && !Object.prototype.hasOwnProperty.call(next, 'sel')) {
-          next.sel = dropped.sel; next.selHas = dropped.selHas;
-        }
-      }
     }
     if (this.idx < 0 && this.entries.length) this.idx = 0;
   },
   restore(st) {
     if (!Doc || !st) return;
+    const t0 = performance.now();
     Doc.width = st.w; Doc.height = st.h; Doc.name = st.name;
     Doc.groups = JSON.parse(JSON.stringify(st.groups));
-    /* build layers, resolving pixels from nearest entry ≤ current */
-    const findPix = (id, fromIdx) => {
-      for (let i = fromIdx; i >= 0; i--) {
-        const L = this.entries[i].layers.find(x => x.id === id);
-        if (L && L.pix) return L.pix;
-        if (L && L.shape && !L.pix && this.entries[i].layers.find(x => x.id === id)) { /* keep looking if this entry has no pix */ }
-      }
-      return null;
-    };
-    const findMask = (id, fromIdx) => {
-      for (let i = fromIdx; i >= 0; i--) {
-        const L = this.entries[i].layers.find(x => x.id === id);
-        if (L && L.maskPix) return L.maskPix;
-      }
-      return null;
-    };
-    const eIdx = this.entries.indexOf(st);
+    const cur = new Map(Doc.layers.map(l => [l.id, l]));
     const layers = st.layers.map(SL => {
       let l;
       if (SL.type === 'raster') {
-        l = createLayer({ name: SL.name, w: st.w, h: st.h });
-        const pix = findPix(SL.id, eIdx);
-        if (pix) ctx2d(l.canvas).putImageData(pix, 0, 0);
+        const ex = cur.get(SL.id);
+        /* reuse the live canvas when its pixels already equal the snapshot (no re-allocation, no putImageData) */
+        if (ex && ex.type === 'raster' && ex.canvas.width === st.w && ex.canvas.height === st.h) {
+          l = ex;
+          if (!(SL.pix && ex._snap === SL.pix && !ex._pix)) { if (SL.pix) ctx2d(l.canvas).putImageData(SL.pix, 0, 0); else ctx2d(l.canvas).clearRect(0, 0, st.w, st.h); l._snap = SL.pix || null; l._fp = null; l._rev = (l._rev | 0) + 1; l._snapRev = l._rev; }
+          l._cb = null;
+        } else {
+          l = createLayer({ name: SL.name, w: st.w, h: st.h });
+          if (SL.pix) ctx2d(l.canvas).putImageData(SL.pix, 0, 0);
+          l._snap = SL.pix || null; l._fp = null; l._snapRev = l._rev;
+        }
+        l.name = SL.name; l.type = 'raster';
       } else if (SL.type === 'vector') {
         l = createLayer({ name: SL.name, type: 'vector', shape: JSON.parse(JSON.stringify(SL.shape)) });
       } else if (SL.type === 'graph') {
@@ -1110,11 +1350,15 @@ const History = {
       l.opacity = SL.opacity; l.blend = SL.blend; l.clipped = SL.clipped; l.groupId = SL.groupId; l.layerId = SL.layerId || null;
       l.effects = SL.effects ? JSON.parse(JSON.stringify(SL.effects)) : null;
       if (SL.hasMask) {
-        l.mask = { canvas: makeCanvas(st.w, st.h), enabled: SL.maskEnabled !== false };
-        const mp = findMask(SL.id, eIdx);
-        if (mp) ctx2d(l.mask.canvas).putImageData(mp, 0, 0);
-      }
-      l._pix = false; l._vdirty = true; l._fxdirty = true;
+        const ex = cur.get(SL.id);
+        if (ex === l && l.mask && l.mask.canvas.width === st.w && l.mask.canvas.height === st.h && SL.maskPix && l._msnap === SL.maskPix && !l._pix) { l.mask.enabled = SL.maskEnabled !== false; }
+        else {
+          l.mask = { canvas: makeCanvas(st.w, st.h), enabled: SL.maskEnabled !== false };
+          if (SL.maskPix) ctx2d(l.mask.canvas).putImageData(SL.maskPix, 0, 0);
+          l._msnap = SL.maskPix || null;
+        }
+      } else { l.mask = null; l._msnap = null; }
+      l._pix = false; l._vdirty = true; l._fxdirty = true; l._bm = null; l._fx = null; l._rect = null;
       return l;
     });
     Doc.layers = layers;
@@ -1124,6 +1368,7 @@ const History = {
     if (st.slices) Doc.slices = JSON.parse(JSON.stringify(st.slices));
     Doc.persp = st.persp ? JSON.parse(JSON.stringify(st.persp)) : null;
     /* selection — nearest entry that recorded a selection state */
+    const eIdx = this.entries.indexOf(st);
     let selState, selHas = false;
     for (let i = eIdx; i >= 0; i--) {
       const ent = this.entries[i];
@@ -1133,7 +1378,8 @@ const History = {
     }
     if (selHas && selState) Sel.deserialize(selState); else Sel.clear(true);
     Sel._pix = false;
-    Doc._dirty = true;
+    Doc._dirty = true; Doc._dirtyRect = null; if (Doc._dirtyLayers) Doc._dirtyLayers.clear();
+    Perf.note('history.restore', performance.now() - t0);
     Bus.emit('doc'); Bus.emit('layers'); Bus.emit('sel'); markDirty();
   },
   undo() {
@@ -1827,7 +2073,7 @@ function setZoom(z, cx, cy) {
   const after = screenToDocRaw(cx, cy);
   View.panX += (after.x - before.x) * z * Math.cos(View.rot) - (after.y - before.y) * z * Math.sin(View.rot);
   View.panY += (after.x - before.x) * z * -Math.sin(View.rot) + (after.y - before.y) * z * Math.cos(View.rot);
-  Bus.emit('view'); markDirty();
+  Bus.emit('view'); requestRender(); /* the document itself did not change — no recomposite */
 }
 function docToScreen(x, y) {
   const vw = viewCanvas.width / viewDpr, vh = viewCanvas.height / viewDpr;
@@ -1850,7 +2096,7 @@ function screenToDoc(sx, sy) {
 }
 function rotateView(dir) {
   View.rot += dir * Math.PI / 2;
-  Bus.emit('view'); markDirty();
+  Bus.emit('view'); requestRender();
 }
 
 /* ============================================================
@@ -1877,22 +2123,15 @@ function renderView() {
   g.save();
   g.translate(cx, cy); g.rotate(View.rot); g.scale(View.zoom, View.zoom);
   g.translate(-Doc.width / 2, -Doc.height / 2);
-  /* drop shadow under doc */
-  g.save();
-  g.shadowColor = 'rgba(0,0,0,.55)'; g.shadowBlur = 26 / View.zoom; g.shadowOffsetY = 6 / View.zoom;
-  g.fillStyle = '#000'; g.fillRect(0, 0, Doc.width, Doc.height);
-  g.restore();
-  /* checkerboard */
-  if (Settings.showChecker) {
-    const step = 12;
-    g.fillStyle = '#333338'; g.fillRect(0, 0, Doc.width, Doc.height);
-    g.fillStyle = '#3d3d43';
-    for (let y = 0; y < Doc.height; y += step)
-      for (let x = ((y / step) % 2) * step; x < Doc.width; x += step * 2)
-        g.fillRect(x, y, step, step);
-  }
+  const t0 = performance.now();
+  /* visible part of the document (doc space) — everything else is culled */
+  const vis = visibleDocRect(vw, vh);
+  /* drop shadow under doc — four gradient strips instead of a per-frame shadowBlur of the whole page */
+  if (vis) drawDocShadow(g);
+  /* checkerboard — cached pattern, only the visible area */
+  if (vis) { g.fillStyle = Settings.showChecker ? checkerPattern() : '#000'; g.fillRect(vis.x, vis.y, vis.w, vis.h); }
   const comp = getComposite();
-  if (comp) g.drawImage(comp, 0, 0);
+  if (comp && vis) g.drawImage(comp, vis.x, vis.y, vis.w, vis.h, vis.x, vis.y, vis.w, vis.h);
   /* shape/text layer outlines when selected */
   const al = activeLayer();
   if (al && al.visible && (al.type === 'vector' || al.type === 'text')) {
@@ -1909,6 +2148,35 @@ function renderView() {
   g.restore();
   /* screen-space overlays */
   if (window.Tools && Tools.drawScreenOverlay) Tools.drawScreenOverlay(g, viewDpr, vw, vh);
+  Perf.note('renderView', performance.now() - t0);
+}
+/* document-space rectangle currently visible in the viewport (integer, clamped to the document) */
+function visibleDocRect(vw, vh) {
+  if (!Doc) return null;
+  const pts = [screenToDocRaw(0, 0), screenToDocRaw(vw, 0), screenToDocRaw(0, vh), screenToDocRaw(vw, vh)];
+  let x0 = 1e18, y0 = 1e18, x1 = -1e18, y1 = -1e18;
+  pts.forEach(p => { if (p.x < x0) x0 = p.x; if (p.x > x1) x1 = p.x; if (p.y < y0) y0 = p.y; if (p.y > y1) y1 = p.y; });
+  return rectClamp({ x: x0 - 2, y: y0 - 2, w: x1 - x0 + 4, h: y1 - y0 + 4 }, Doc.width, Doc.height);
+}
+let _checker = null;
+function checkerPattern() {
+  if (_checker) return _checker;
+  const step = 12; const c = makeCanvas(step * 2, step * 2), cg = ctx2d(c);
+  cg.fillStyle = '#333338'; cg.fillRect(0, 0, step * 2, step * 2);
+  cg.fillStyle = '#3d3d43'; cg.fillRect(0, 0, step, step); cg.fillRect(step, step, step, step);
+  _checker = viewCtx.createPattern(c, 'repeat');
+  return _checker;
+}
+function drawDocShadow(g) {
+  const z = View.zoom, s = 22 / z, W = Doc.width, Hh = Doc.height, oy = 6 / z;
+  const dark = 'rgba(0,0,0,.5)', clear = 'rgba(0,0,0,0)';
+  const strip = (x0, y0, x1, y1, rx, ry, rw, rh) => { const gr = g.createLinearGradient(x0, y0, x1, y1); gr.addColorStop(0, dark); gr.addColorStop(1, clear); g.fillStyle = gr; g.fillRect(rx, ry, rw, rh); };
+  g.save();
+  strip(0, Hh + oy, 0, Hh + oy + s, 0, Hh, W, s + oy);          /* bottom */
+  strip(W, 0, W + s, 0, W, oy, s, Hh);                            /* right */
+  strip(0, 0, -s, 0, -s, oy, s, Hh);                              /* left */
+  strip(0, oy, 0, oy - s * .5, 0, oy - s * .5, W, s * .5);        /* top (short) */
+  g.restore();
 }
 
 /* ============================================================
@@ -1922,22 +2190,44 @@ function dataURLToCanvas(url) {
     im.onerror = rej; im.src = url;
   });
 }
-async function docToJSON() {
+/* PNG encoding of a raster layer. Encoded strings are cached on the layer by pixel revision (`_rev`) and
+   epoch, so autosave/save only re-encodes layers that actually changed; encoding happens through
+   canvas.toBlob (off the main thread in Chromium) with a sync toDataURL fallback. A caller can pass
+   {sync:true} for the old fully synchronous behaviour. */
+const _pngCache = new WeakMap();
+async function canvasPNG(c, key, sync) {
+  if (key != null) { const e = _pngCache.get(c); if (e && e.key === key) return e.url; }
+  let url = null;
+  if (!sync && typeof c.toBlob === 'function') {
+    try {
+      const blob = await new Promise((res, rej) => c.toBlob(b => b ? res(b) : rej(new Error('toBlob')), 'image/png'));
+      url = await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = rej; fr.readAsDataURL(blob); });
+    } catch (e) { url = null; }
+  }
+  if (!url) url = c.toDataURL('image/png');
+  if (key != null) _pngCache.set(c, { key, url });
+  return url;
+}
+function _pngKey(l) { return (l._rev | 0) + ':' + (l._pix ? 'p' : '') + ':' + (Doc && Doc._epoch | 0); }
+async function docToJSON(opts = {}) {
   const layers = [];
+  const yieldTo = opts.sync ? null : (() => new Promise(r => setTimeout(r, 0)));
+  let i = 0;
   for (const l of Doc.layers) {
+    if (yieldTo && (++i & 31) === 0) await yieldTo(); /* keep the UI responsive on 300+ layer documents */
     const o = {
       name: l.name, type: l.type, x: l.x, y: l.y, visible: l.visible, locked: l.locked,
       opacity: l.opacity, blend: l.blend, clipped: l.clipped, groupId: l.groupId, layerId: l.layerId || null,
       effects: l.effects
     };
-    if (l.type === 'raster') o.pixels = l.canvas.toDataURL('image/png');
+    if (l.type === 'raster') o.pixels = await canvasPNG(l.canvas, _pngKey(l), opts.sync);
     if (l.type === 'vector') o.shape = l.shape;
     if (l.type === 'text') o.text = l.text;
     if (l.graph) o.graph = JSON.parse(JSON.stringify(l.graph));
     if (l.blend) o.blend = JSON.parse(JSON.stringify(l.blend));
     if (l.mesh) o.mesh = JSON.parse(JSON.stringify(l.mesh));
     if (l.instances) o.instances = JSON.parse(JSON.stringify(l.instances));
-    if (l.mask) o.mask = l.mask.canvas.toDataURL('image/png'), o.maskEnabled = l.mask.enabled;
+    if (l.mask) o.mask = await canvasPNG(l.mask.canvas, _pngKey(l), opts.sync), o.maskEnabled = l.mask.enabled;
     layers.push(o);
   }
   return {
@@ -2045,7 +2335,7 @@ window.PAS = {
   newDocument, createLayer, activeLayer, layerIndex, rasterize, markDirty, invalidateLayer, setFg, setBg, pushRecent,
   layerSource, drawShape, drawText, shapePath, shapeBounds, hasEffects, translateShape, scaleShape, hitShape,
   textBounds, translateText, textFontStr, textCharBoxes, layoutLines, applyTextCtx,
-  getComposite, containerChain, pickColorAt, sampleLayerAt,
+  getComposite, containerChain, pickColorAt, sampleLayerAt, layerBitmap, layerRect, paintLayerContent, markDirtyRect, Perf, drawLayerThumb, layerThumbKey, trimMemory,
   applyPixelOp, floodFill, drawGradient, removeBackground, flipDocument,
   setPreviewMode, restoreLayerPixels, acquire, release, bezierSeg,
   cropDocument, resizeDocument, rotateDocument, flattenDocument, mergeDown, fillSelection,

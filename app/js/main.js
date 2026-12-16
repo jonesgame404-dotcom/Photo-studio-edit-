@@ -167,23 +167,35 @@ async function importProjectJSON(json) {
 }
 
 /* ============================ autosave ============================ */
-let autosaveDirty = false;
+let autosaveDirty = false, autosaveBusy = false, lastInput = 0;
+/* autosave never interrupts editing: it waits until the user has been idle (no pointer/key input)
+   for a moment, runs in an idle callback, encodes changed raster layers only (PNG cache keyed on pixel
+   revision) and yields between layers. */
+window.addEventListener('pointerdown', () => { lastInput = performance.now(); }, { capture: true, passive: true });
+window.addEventListener('pointermove', e => { if (e.buttons) lastInput = performance.now(); }, { capture: true, passive: true });
+window.addEventListener('keydown', () => { lastInput = performance.now(); }, { capture: true, passive: true });
+function userIdle() { return performance.now() - lastInput > 1200 && !document.querySelector('#ctx-menu'); }
+function whenIdle(timeout = 2000) { return new Promise(r => (window.requestIdleCallback ? requestIdleCallback(() => r(), { timeout }) : setTimeout(r, 50))); }
 async function autosaveTick() {
-  if (!Settings_autosave() || !PAS.Doc || !autosaveDirty) return;
-  autosaveDirty = false;
+  if (!Settings_autosave() || !PAS.Doc || !autosaveDirty || autosaveBusy) return;
+  if (!userIdle()) return; /* try again on the next tick */
+  autosaveBusy = true; autosaveDirty = false;
   try {
+    await whenIdle();
     const json = await PAS.docToJSON();
-    const thumbC = PAS.flattenCanvas({ transparent: false });
-    const k = Math.min(160 / thumbC.width, 120 / thumbC.height, 1);
-    const t = PAS.makeCanvas(Math.max(1, thumbC.width * k), Math.max(1, thumbC.height * k));
-    PAS.ctx2d(t).drawImage(thumbC, 0, 0, t.width, t.height);
+    if (!PAS.Doc) return;
+    const comp = PAS.getComposite ? PAS.getComposite() : PAS.flattenCanvas({ transparent: false });
+    const k = Math.min(160 / comp.width, 120 / comp.height, 1);
+    const t = PAS.makeCanvas(Math.max(1, Math.round(comp.width * k)), Math.max(1, Math.round(comp.height * k)));
+    const tg = PAS.ctx2d(t); tg.fillStyle = '#fff'; tg.fillRect(0, 0, t.width, t.height); tg.drawImage(comp, 0, 0, t.width, t.height);
     const rec = {
       key: 'autosave', ts: Date.now(), name: PAS.Doc.name,
       w: PAS.Doc.width, h: PAS.Doc.height, layers: PAS.Doc.layers.length,
       thumb: t.toDataURL('image/jpeg', .6), json
     };
     await Store.put('kv', rec, 'autosave');
-  } catch (e) { console.warn('autosave failed', e); }
+  } catch (e) { console.warn('autosave failed', e); autosaveDirty = true; }
+  finally { autosaveBusy = false; }
 }
 function Settings_autosave() { return window.PAS.Settings.autosave; }
 function markAutosaveDirty() { autosaveDirty = true; }
@@ -483,6 +495,12 @@ function boot() {
   PAS.Bus.on('history', markAutosaveDirty);
   PAS.Bus.on('doc', markAutosaveDirty);
   setInterval(autosaveTick, Math.max(5, PAS.Settings.autosaveSec) * 1000);
+  /* flush an autosave when the tab goes to the background / the Android activity is paused, and
+     release render caches so the OS does not kill the app under memory pressure */
+  const onHide = () => { if (document.visibilityState === 'hidden') { lastInput = 0; autosaveTick(); try { PAS.trimMemory('soft'); } catch (e) { } } };
+  document.addEventListener('visibilitychange', onHide);
+  window.addEventListener('pagehide', () => { lastInput = 0; autosaveTick(); });
+  window.addEventListener('pas-low-memory', e => { const lvl = (e && e.detail && e.detail.level) || 'hard'; try { PAS.trimMemory(lvl); } catch (err) { } if (lvl === 'hard') { lastInput = 0; autosaveTick(); } });
   document.addEventListener('visibilitychange', () => { if (document.hidden) autosaveTick(); });
 
   /* first run: gentle hint */

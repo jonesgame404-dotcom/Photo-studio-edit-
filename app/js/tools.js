@@ -631,13 +631,16 @@ const Tools = (() => {
     const alpha = (s.opacity ?? 100) / 100;
     g.save(); g.globalAlpha = alpha;
     if (Sel.mask && Sel.bounds) {
-      const b = Sel.bounds;
-      const t = P.makeCanvas(P.Doc.width, P.Doc.height), tg = P.ctx2d(t);
-      tg.drawImage(stroke.buf, 0, 0);
+      /* clip the preview to the selection using a pooled, selection-sized scratch canvas */
+      const b = Sel.bounds; const bw = Math.max(1, Math.ceil(b.w)), bh = Math.max(1, Math.ceil(b.h)), bx = Math.floor(b.x), by = Math.floor(b.y);
+      const t = P.acquire(bw, bh), tg = P.ctx2d(t);
+      tg.setTransform(1, 0, 0, 1, 0, 0); tg.globalCompositeOperation = 'source-over'; tg.globalAlpha = 1; tg.clearRect(0, 0, bw, bh);
+      tg.drawImage(stroke.buf, bx, by, bw, bh, 0, 0, bw, bh);
       tg.globalCompositeOperation = 'destination-in';
-      tg.drawImage(Sel.mask, 0, 0);
+      tg.drawImage(Sel.mask, bx, by, bw, bh, 0, 0, bw, bh);
       tg.globalCompositeOperation = 'source-over';
-      g.drawImage(t, 0, 0);
+      g.drawImage(t, 0, 0, bw, bh, bx, by, bw, bh);
+      P.release(t);
     } else g.drawImage(stroke.buf, 0, 0);
     g.restore();
   }
@@ -1204,7 +1207,7 @@ const Tools = (() => {
       stroke.pts = [{ x, y }];
       stampOne(x, y);
       stroke.last = { x, y };
-      P.markDirty();
+      P.requestRender(); /* the live stroke is an overlay — the composite is untouched until commit */
       return;
     }
     const last = stroke.last;
@@ -1222,7 +1225,7 @@ const Tools = (() => {
       stampOne(last.x + (x - last.x) * t, last.y + (y - last.y) * t);
     }
     stroke.last = { x, y };
-    P.markDirty();
+    P.requestRender();
   }
   function stampOne(x, y) {
     const st = stroke; if (!st) return;
