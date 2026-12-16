@@ -103,7 +103,7 @@ function createLayer(opts = {}) {
     x: opts.x || 0, y: opts.y || 0,
     visible: opts.visible !== false, locked: false,
     opacity: opts.opacity ?? 1, blend: 'source-over',
-    mask: null, clipped: false, effects: null, groupId: null,
+    mask: null, clipped: false, effects: null, groupId: null, layerId: opts.layerId || null,
     _pix: true, _vdirty: true, _vcache: null, _fx: null, _fxdirty: true
   };
   if (type === 'raster') {
@@ -755,29 +755,44 @@ function getComposite() {
   }
   if (!Doc._dirty) return Doc._comp;
   const g = ctx2d(Doc._comp); clearCtx(g);
-  const layers = Doc.layers;
-  let i = 0;
-  while (i < layers.length) {
-    const l = layers[i];
-    if (l.groupId && Doc.groups[l.groupId]) {
-      const gid = l.groupId; let j = i;
-      while (j < layers.length && layers[j].groupId === gid) j++;
-      const grp = Doc.groups[gid];
-      /* groups created by Ctrl+G / Pathfinder / SVG import have no visible / opacity fields — treat as visible, opaque */
-      const gOpacity = grp.opacity == null ? 1 : grp.opacity;
-      if (grp.visible !== false && gOpacity > 0) {
-        const t = acquire(Doc.width, Doc.height);
-        const tg = ctx2d(t); clearCtx(tg);
-        if (grp.livePaint && window.LivePaint) window.LivePaint.render(tg, gid, layers.slice(i, j), drawLayerInto);
-        else for (let k = i; k < j; k++) drawLayerInto(tg, layers[k]);
-        g.save(); g.globalAlpha = gOpacity; g.drawImage(t, 0, 0); g.restore();
-        release(t);
-      }
-      i = j;
-    } else { drawLayerInto(g, l); i++; }
-  }
+  drawRun(g, Doc.layers, 0, Doc.layers.length, 0, new Map());
   Doc._dirty = false;
   return Doc._comp;
+}
+/* container chain of an object: [layer container?, root group, …, innermost group] (ids) */
+function containerChain(l) {
+  const out = []; const seen = new Set(); let gid = l.groupId;
+  while (gid && Doc.groups[gid] && !seen.has(gid)) { seen.add(gid); out.unshift(gid); gid = Doc.groups[gid].parent; }
+  if (l.layerId && Doc.groups[l.layerId] && Doc.groups[l.layerId].kind === 'layer') out.unshift(l.layerId);
+  return out;
+}
+/* composite a contiguous run of layers, nesting containers (Layers panel layers → groups → sub-groups).
+   Each container applies its own visibility, opacity and blend mode to its members as a whole. */
+let EXPORT_MODE = false; /* true while flattening for export: non-printing layers are skipped */
+function drawRun(g, layers, i, j, depth, cache) {
+  const chain = l => { let c = cache.get(l); if (!c) { c = containerChain(l); cache.set(l, c); } return c; };
+  while (i < j) {
+    const l = layers[i];
+    const key = chain(l)[depth];
+    if (!key) { drawLayerInto(g, l); i++; continue; }
+    let k = i; while (k < j && chain(layers[k])[depth] === key) k++;
+    const grp = Doc.groups[key];
+    /* groups created by Ctrl+G / Pathfinder / SVG import have no visible / opacity fields — treat as visible, opaque */
+    const gOpacity = grp.opacity == null ? 1 : grp.opacity;
+    const blend = grp.blend && grp.blend !== 'source-over' ? grp.blend : null;
+    if (grp.visible !== false && gOpacity > 0 && !(EXPORT_MODE && grp.kind === 'layer' && grp.print === false)) {
+      if (grp.kind === 'layer' && gOpacity >= 1 && !blend) drawRun(g, layers, i, k, depth + 1, cache); /* plain layer: no extra buffer */
+      else {
+        const t = acquire(Doc.width, Doc.height);
+        const tg = ctx2d(t); clearCtx(tg);
+        if (grp.livePaint && window.LivePaint) window.LivePaint.render(tg, key, layers.slice(i, k), drawLayerInto);
+        else drawRun(tg, layers, i, k, depth + 1, cache);
+        g.save(); g.globalAlpha = gOpacity; if (blend) g.globalCompositeOperation = blend; g.drawImage(t, 0, 0); g.restore();
+        release(t);
+      }
+    }
+    i = k;
+  }
 }
 
 /* pick colour from composite */
@@ -985,7 +1000,7 @@ const History = {
         const o = {
           id: l.id, name: l.name, type: l.type, x: l.x, y: l.y,
           visible: l.visible, locked: l.locked, opacity: l.opacity, blend: l.blend,
-          clipped: l.clipped, groupId: l.groupId,
+          clipped: l.clipped, groupId: l.groupId, layerId: l.layerId || null,
           effects: l.effects ? JSON.parse(JSON.stringify(l.effects)) : null
         };
         if (l.type === 'vector') o.shape = JSON.parse(JSON.stringify(l.shape));
@@ -1092,7 +1107,7 @@ const History = {
         l = createLayer({ name: SL.name, type: 'text', text: JSON.parse(JSON.stringify(SL.text)) });
       }
       l.id = SL.id; l.x = SL.x; l.y = SL.y; l.visible = SL.visible; l.locked = SL.locked;
-      l.opacity = SL.opacity; l.blend = SL.blend; l.clipped = SL.clipped; l.groupId = SL.groupId;
+      l.opacity = SL.opacity; l.blend = SL.blend; l.clipped = SL.clipped; l.groupId = SL.groupId; l.layerId = SL.layerId || null;
       l.effects = SL.effects ? JSON.parse(JSON.stringify(SL.effects)) : null;
       if (SL.hasMask) {
         l.mask = { canvas: makeCanvas(st.w, st.h), enabled: SL.maskEnabled !== false };
@@ -1912,7 +1927,7 @@ async function docToJSON() {
   for (const l of Doc.layers) {
     const o = {
       name: l.name, type: l.type, x: l.x, y: l.y, visible: l.visible, locked: l.locked,
-      opacity: l.opacity, blend: l.blend, clipped: l.clipped, groupId: l.groupId,
+      opacity: l.opacity, blend: l.blend, clipped: l.clipped, groupId: l.groupId, layerId: l.layerId || null,
       effects: l.effects
     };
     if (l.type === 'raster') o.pixels = l.canvas.toDataURL('image/png');
@@ -1954,7 +1969,7 @@ async function docFromJSON(j) {
       if (L.pixels) { const c = await dataURLToCanvas(L.pixels); l.ctx.drawImage(c, 0, 0); }
     }
     l.x = L.x; l.y = L.y; l.visible = L.visible; l.locked = L.locked;
-    l.opacity = L.opacity; l.blend = L.blend; l.clipped = L.clipped; l.groupId = L.groupId;
+    l.opacity = L.opacity; l.blend = L.blend; l.clipped = L.clipped; l.groupId = L.groupId; l.layerId = L.layerId || null;
     l.effects = L.effects || null;
     if (L.mask) {
       l.mask = { canvas: makeCanvas(j.w, j.h), enabled: L.maskEnabled !== false };
@@ -1977,7 +1992,9 @@ function flattenCanvas(opts = {}) {
   const c = makeCanvas(Doc.width, Doc.height);
   const g = ctx2d(c);
   if (!opts.transparent) { g.fillStyle = opts.bg || '#ffffff'; g.fillRect(0, 0, c.width, c.height); }
-  g.drawImage(getComposite(), 0, 0);
+  const skip = Object.values(Doc.groups || {}).some(x => x.kind === 'layer' && x.print === false);
+  if (skip) { EXPORT_MODE = true; Doc._dirty = true; }
+  try { g.drawImage(getComposite(), 0, 0); } finally { if (skip) { EXPORT_MODE = false; Doc._dirty = true; } }
   if (opts.rect) {
     const r = opts.rect;
     const x = Math.max(0, Math.round(r.x)), y = Math.max(0, Math.round(r.y));
@@ -2028,7 +2045,7 @@ window.PAS = {
   newDocument, createLayer, activeLayer, layerIndex, rasterize, markDirty, invalidateLayer, setFg, setBg, pushRecent,
   layerSource, drawShape, drawText, shapePath, shapeBounds, hasEffects, translateShape, scaleShape, hitShape,
   textBounds, translateText, textFontStr, textCharBoxes, layoutLines, applyTextCtx,
-  getComposite, pickColorAt, sampleLayerAt,
+  getComposite, containerChain, pickColorAt, sampleLayerAt,
   applyPixelOp, floodFill, drawGradient, removeBackground, flipDocument,
   setPreviewMode, restoreLayerPixels, acquire, release, bezierSeg,
   cropDocument, resizeDocument, rotateDocument, flattenDocument, mergeDown, fillSelection,

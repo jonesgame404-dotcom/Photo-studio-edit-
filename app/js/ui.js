@@ -1301,6 +1301,7 @@ const UI = (() => {
     if (!P.Doc.layers.find(l => layerSel.has(l.id))) layerSel = new Set(P.Doc.active >= 0 && P.Doc.layers[P.Doc.active] ? [P.Doc.layers[P.Doc.active].id] : []);
   }
   function renderLayers() {
+    if (window.LayersPanel && window.LayersPanel.ready) { window.LayersPanel.render(); return; }
     const list = $('#layer-list');
     if (!list) return;
     if (!P.Doc) { list.innerHTML = '<p class="hint" style="padding:10px">No document.</p>'; $('#layer-count').textContent = '0'; return; }
@@ -2240,7 +2241,11 @@ const UI = (() => {
       ['Flatten Image', '', () => confirmDialog('Flatten Image', 'Merge all visible layers into one background layer?', () => P.flattenDocument(), 'Flatten')]
     ]],
     ['Layer', [
-      ['New Layer', 'Ctrl+Shift+N', () => addLayer()],
+      ['New Layer', 'Ctrl+Shift+N', () => (window.LayersPanel && window.LayersPanel.ready) ? window.LayersPanel.addLayer() : addLayer()],
+      ['New Raster Layer', '', () => addLayer()],
+      ['New Sublayer', '', () => window.LayersPanel && window.LayersPanel.ready && window.LayersPanel.addSublayer()],
+      ['Collect in New Layer', '', () => window.LayersPanel && window.LayersPanel.ready && window.LayersPanel.collectInNewLayer()],
+      ['Layer Options…', '', () => window.LayersPanel && window.LayersPanel.ready && window.LayersPanel.layerOptions()],
       ['Duplicate Layer', 'Ctrl+J', dupLayer],
       ['Delete Layer', '', delLayer],
       null,

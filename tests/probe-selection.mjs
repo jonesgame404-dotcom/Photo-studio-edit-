@@ -18,7 +18,7 @@ const setup = () => page.evaluate(() => {
   const G1 = mk('G1', { kind: 'rect', x: 60, y: 400, w: 40, h: 40, fill: '#aa00aa', ...st }); const G2 = mk('G2', { kind: 'rect', x: 120, y: 400, w: 40, h: 40, fill: '#aa00aa', ...st });
   PAS.Doc.groups = { gA: { id: 'gA', name: 'Group A' } }; G1.groupId = 'gA'; G2.groupId = 'gA';
   const L = mk('Locked', { kind: 'rect', x: 500, y: 400, w: 60, h: 60, fill: '#888888', ...st }); L.locked = true;
-  PAS.Doc.layers.forEach(l => PAS.invalidateLayer(l)); PAS.History.pushFull('setup'); Studio.clearSel(); Tools.setActive('move');
+  PAS.Doc.layers.forEach(l => PAS.invalidateLayer(l)); PAS.History.pushFull('setup'); Studio.clearSel(); Tools.setActive('move'); if (window.LayersPanel && LayersPanel.ready) LayersPanel.setTab('props'); /* v1.8: tool properties live in the Properties tab */
   return { ids: { R: R.id, C: C.id, P: Pth.id, T: Tx.id, I: img.id, G1: G1.id, G2: G2.id, L: L.id } };
 });
 let { ids } = await setup();

@@ -63,7 +63,10 @@
   const selUnlocked = () => sel().filter(l => !l.locked);
   function setSel(ids, activeId) { if (S() && S().setSel) S().setSel(ids, activeId); else { doc().selIds = [...new Set(ids)]; if (activeId != null) doc().active = P().layerIndex(activeId); P().Bus.emit('layers'); P().requestRender(); } }
   function clearSel() { if (!doc()) return; doc().selIds = []; P().Bus.emit('sel-objects'); P().Bus.emit('layers'); P().requestRender(); }
-  const groupOf = l => l && l.groupId ? doc().layers.filter(x => x.groupId === l.groupId && selectable(x)) : [l];
+  /* outermost group of an object (groups can be nested via Doc.groups[gid].parent) */
+  const rootGroup = l => { const G = doc().groups || {}; let g = l && l.groupId, top = null; const seen = new Set(); while (g && G[g] && !seen.has(g)) { seen.add(g); top = g; g = G[g].parent; } return top; };
+  const inGroupTree = (x, root) => { const G = doc().groups || {}; let g = x.groupId; const seen = new Set(); while (g && !seen.has(g)) { if (g === root) return true; seen.add(g); g = G[g] ? G[g].parent : null; } return false; };
+  const groupOf = l => { const r = rootGroup(l); return r ? doc().layers.filter(x => inGroupTree(x, r) && selectable(x)) : [l]; };
 
   /* exact hit (fill / stroke / pixels) first, then bounds (easy touch targets) */
   function hitAt(x, y, tol) {
@@ -328,7 +331,9 @@
       if (ls.length) {
         /* object outlines */
         g.strokeStyle = ACC; g.lineWidth = 1 / z;
-        ls.forEach(l => { if (l.visible === false) return; outline(g, l, z, ls.length === 1); });
+        const LPc = window.LayersPanel && window.LayersPanel.colorOf;
+        ls.forEach(l => { if (l.visible === false) return; g.strokeStyle = LPc ? (LPc(l) || ACC) : ACC; outline(g, l, z, ls.length === 1); });
+        g.strokeStyle = ACC;
         /* bounding box */
         const b = union(ls);
         if (b && opt('bbox', true) !== false) {
@@ -530,5 +535,5 @@
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => setTimeout(init, 0)); else setTimeout(init, 0);
 
-  window.SelectionTool = { state: St, hitAt, controlAt, bbox, union, transformSelection, moveSelection, duplicateSelection, align, setStyle, commitField, selectWhere, groupOf, selectable, handler, refreshUI, mat: { T: matT, S: matS, R: matR, about, mul } };
+  window.SelectionTool = { state: St, hitAt, rootGroup, controlAt, bbox, union, transformSelection, moveSelection, duplicateSelection, align, setStyle, commitField, selectWhere, groupOf, selectable, handler, refreshUI, mat: { T: matT, S: matS, R: matR, about, mul } };
 })();

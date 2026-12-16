@@ -1,0 +1,14 @@
+import { chromium } from 'playwright';
+import { install } from './video-helper.mjs';
+const browser = await chromium.launch();
+const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+page.on('pageerror', e => console.log('PAGEERROR', e.message));
+await page.goto('http://localhost:8765/', { waitUntil: 'networkidle' }); await page.waitForTimeout(400); await install(page);
+await page.evaluate(async () => { window.__fresh(); window.__rect(120, 120, 220, 160, '#ff8844'); window.Tools.setActive('perspective'); window.__key('2'); window.Tools.setActive('rect'); await window.__drag(500, 180, 640, 330); window.Tools.setActive('measure'); await window.__drag(120, 420, 420, 420); });
+await page.waitForTimeout(300); await page.screenshot({ path: '/home/user/shots/29-v170-desktop.png' });
+const m = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+m.on('pageerror', e => console.log('PAGEERROR-m', e.message));
+await m.goto('http://localhost:8765/', { waitUntil: 'networkidle' }); await m.waitForTimeout(400); await install(m);
+await m.evaluate(async () => { window.__fresh(); window.__rect(60, 80, 160, 120, '#44aaff'); window.Tools.setActive('groupselect'); });
+await m.waitForTimeout(300); await m.screenshot({ path: '/home/user/shots/30-v170-phone.png' });
+await browser.close(); console.log('shots ok');

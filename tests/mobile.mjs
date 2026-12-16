@@ -281,6 +281,7 @@ const browser = await chromium.launch();
   /* layer reorder via drag simulation */
   const reorder = await page.evaluate(async () => {
     const P = window.PAS;
+    if (window.LayersPanel && LayersPanel.ready) LayersPanel.setTab('layers');
     const top = P.Doc.layers[P.Doc.layers.length - 1].id;
     const rows = [...document.querySelectorAll('#layer-list .layer')];
     const topRow = rows.find(r => +r.dataset.id === top);
@@ -291,9 +292,9 @@ const browser = await chromium.launch();
     document.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerId: 40, clientX: b.left + 30, clientY: b.top + b.height / 2 + 4 }));
     document.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 40, clientX: b.left + 30, clientY: b.top + b.height / 2 + 4 }));
     await new Promise(res => setTimeout(res, 100));
-    return { newTop: P.Doc.layers[P.Doc.layers.length - 1].id, top };
+    return { newTop: P.Doc.layers[P.Doc.layers.length - 1].id, newBottom: P.Doc.layers[0].id, top };
   });
-  ok(reorder.skipped || reorder.newTop === reorder.top, 'drag reorder moves layer to bottom');
+  ok(reorder.skipped || reorder.newBottom === reorder.top, 'drag reorder moves layer to bottom');
 
   await page.screenshot({ path: 'shots/09-desktop-tools.png' });
   ok(errs.length === 0, 'extra tools: no console errors' + (errs.length ? ' → ' + errs[0] : ''));

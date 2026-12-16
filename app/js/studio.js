@@ -207,7 +207,7 @@ const Studio = (() => {
     else if (l.type === 'vector') nl = P.createLayer({ type: 'vector', name: l.name + ' copy', shape: deep(l.shape) });
     else if (l.type === 'text') nl = P.createLayer({ type: 'text', name: l.name + ' copy', text: deep(l.text) });
     else { nl = P.createLayer({ type: l.type, name: l.name + ' copy' }); ['graph', 'blend', 'mesh', 'instances', 'shape', 'symbolId'].forEach(k => { if (l[k] !== undefined && k !== 'blend') nl[k] = deep(l[k]); }); if (l.type === 'blend') nl.blend = deep(l.blend); }
-    nl.x = l.x; nl.y = l.y; nl.opacity = l.opacity; if (typeof l.blend === 'string') nl.blend = l.blend; nl.visible = l.visible; nl.effects = deep(l.effects); nl.groupId = l.groupId; nl.clipped = l.clipped;
+    nl.x = l.x; nl.y = l.y; nl.opacity = l.opacity; if (typeof l.blend === 'string') nl.blend = l.blend; nl.visible = l.visible; nl.effects = deep(l.effects); nl.groupId = l.groupId; nl.layerId = l.layerId || null; nl.clipped = l.clipped;
     if (l.mask) { nl.mask = { canvas: P.makeCanvas(l.mask.canvas.width, l.mask.canvas.height), enabled: l.mask.enabled }; P.ctx2d(nl.mask.canvas).drawImage(l.mask.canvas, 0, 0); }
     return nl;
   }
@@ -827,6 +827,8 @@ const Studio = (() => {
     const p = PANELS[openTab]; if (!p) return;
     try { p.render(body); } catch (e) { console.error(e); body.innerHTML = `<p class="hint">Panel error: ${esc(e.message)}</p>`; }
   }
+  /* render any registered panel into an arbitrary element (used by the Layers panel tab group) */
+  function renderPanelInto(id, body) { const p = PANELS[id]; if (!p || !body) return false; body.innerHTML = ''; try { p.render(body); } catch (e) { console.error(e); body.innerHTML = `<p class="hint">Panel error: ${esc(e.message)}</p>`; } return true; }
   let dockTimer = null;
   function refresh() { if (U().renderLayers) U().renderLayers(); if (U().renderProps) U().renderProps(); clearTimeout(dockTimer); dockTimer = setTimeout(renderDock, 30); P.requestRender(); }
 
@@ -1058,8 +1060,31 @@ const Studio = (() => {
     ['left', 'hcenter', 'right', 'top', 'vcenter', 'bottom'].forEach(h => Cmd.add('align.' + h, 'Align ' + h.replace('hcenter', 'horizontal centre').replace('vcenter', 'vertical centre'), () => align(h), { group: 'Align' }));
     Cmd.add('dist.h', 'Distribute Horizontally', () => distribute('h'), { group: 'Align' });
     Cmd.add('dist.v', 'Distribute Vertically', () => distribute('v'), { group: 'Align' });
-    Cmd.add('obj.group', 'Group', () => { const ls = selLayers({ locked: true }); if (ls.length < 2) return toast('Select two or more layers', 'err'); const gid = 'g' + uid(); doc().groups = doc().groups || {}; doc().groups[gid] = { id: gid, name: 'Group' }; ls.forEach(l => l.groupId = gid); History.pushFull('Group'); refresh(); return true; }, { key: 'Ctrl+G', group: 'Object' });
-    Cmd.add('obj.ungroup', 'Ungroup', () => { const ls = selLayers({ locked: true }); let n = 0; ls.forEach(l => { if (l.groupId) { l.groupId = null; n++; } }); if (!n) return toast('No group selected', 'err'); History.pushFull('Ungroup'); refresh(); return true; }, { key: 'Ctrl+Shift+G', group: 'Object' });
+    /* nested groups: a selection that contains whole groups nests them inside the new group (Illustrator) */
+    Cmd.add('obj.group', 'Group', () => {
+      const ls = selLayers({ locked: true }); if (ls.length < 2) return toast('Select two or more layers', 'err');
+      const D = doc(); D.groups = D.groups || {}; const G = D.groups; const sel = new Set(ls.map(l => l.id));
+      const members = gid => D.layers.filter(l => l.groupId === gid);
+      const whole = gid => { if (!G[gid]) return false; const ms = members(gid); const kids = Object.values(G).filter(x => x.parent === gid && x.kind !== 'layer'); return (ms.length || kids.length) && ms.every(l => sel.has(l.id)) && kids.every(k => whole(k.id)); };
+      const gid = 'g' + uid(); G[gid] = { id: gid, name: 'Group' };
+      const layerId = ls.find(l => l.layerId) ? ls.find(l => l.layerId).layerId : null; if (layerId) G[gid].layerId = layerId;
+      ls.forEach(l => {
+        /* climb to the outermost wholly-selected group of this object */
+        let top = null, g = l.groupId; const seen = new Set();
+        while (g && G[g] && !seen.has(g) && whole(g)) { seen.add(g); top = g; g = G[g].parent; }
+        if (top) G[top].parent = gid; else l.groupId = gid;
+        if (layerId) l.layerId = layerId;
+      });
+      History.pushFull('Group'); refresh(); return true;
+    }, { key: 'Ctrl+G', group: 'Object' });
+    Cmd.add('obj.ungroup', 'Ungroup', () => {
+      const ls = selLayers({ locked: true }); const D = doc(); const G = D.groups || {}; let n = 0;
+      /* ungroup the outermost group of every selected object */
+      const roots = new Set();
+      ls.forEach(l => { let g = l.groupId, top = null; const seen = new Set(); while (g && G[g] && !seen.has(g)) { seen.add(g); top = g; g = G[g].parent; } if (top) roots.add(top); });
+      roots.forEach(r => { const parent = G[r].parent || null; D.layers.forEach(l => { if (l.groupId === r) { l.groupId = parent; n++; } }); Object.values(G).forEach(x => { if (x.parent === r) x.parent = parent; }); delete G[r]; });
+      if (!n && !roots.size) return toast('No group selected', 'err'); History.pushFull('Ungroup'); refresh(); return true;
+    }, { key: 'Ctrl+Shift+G', group: 'Object' });
     Cmd.add('obj.lock', 'Lock Selection', () => { selLayers().forEach(l => l.locked = true); History.pushFull('Lock'); refresh(); return true; }, { key: 'Ctrl+2', group: 'Object' });
     Cmd.add('obj.unlockAll', 'Unlock All', () => { doc().layers.forEach(l => l.locked = false); History.pushFull('Unlock All'); refresh(); return true; }, { key: 'Ctrl+Alt+2', group: 'Object' });
     Cmd.add('obj.hide', 'Hide Selection', () => { selLayers().forEach(l => { l.visible = false; }); History.pushFull('Hide'); P.markDirty(); refresh(); return true; }, { key: 'Ctrl+3', group: 'Object' });
@@ -1158,7 +1183,7 @@ const Studio = (() => {
     pathfinder, offsetPath, simplifyPaths, makeCompound, releaseCompound, expandAppearance, makeClipMask, releaseClipMask, makeOpacityMask,
     arrange, align, distribute, transformEach, transformLayers, mat, warpDialog, cloneLayer,
     liveShapePath, liveLoops, FX_DEFS, LIVE_DEFS,
-    registerPanel, showPanel, renderDock, refresh, isolate, exitIsolation, guides,
+    registerPanel, showPanel, renderDock, refresh, isolate, exitIsolation, guides, PANELS, renderPanelInto,
     get snapIndicator() { return snapIndicator; }
   };
 })();

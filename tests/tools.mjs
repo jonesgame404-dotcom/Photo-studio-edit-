@@ -629,6 +629,8 @@ console.log('— Group selection —');
     if (!rectL || !bg) return { skip: true };
     /* bring target to front so pickLayerAt cannot hit a non-group layer above it */
     { const i = P.Doc.layers.indexOf(rectL); if (i >= 0) { P.Doc.layers.splice(i, 1); P.Doc.layers.push(rectL); } }
+    /* group members must be contiguous in the stack (v1.8 layers tree) — park bg right under the rect, restore afterwards */
+    const bgIdx = P.Doc.layers.indexOf(bg); P.Doc.layers.splice(bgIdx, 1); P.Doc.layers.splice(P.Doc.layers.length - 1, 0, bg);
     P.Doc.groups = P.Doc.groups || {};
     P.Doc.groups['tg'] = { name: 'TestGrp' };
     rectL.groupId = 'tg'; bg.groupId = 'tg';
@@ -649,6 +651,7 @@ console.log('— Group selection —');
     const bgMoved = (bg.x || 0) !== bgX0;
     const rectMoved = Math.abs(P.shapeBounds(rectL.shape).x - b.x) > 5;
     delete rectL.groupId; delete bg.groupId; delete P.Doc.groups['tg'];
+    { const i = P.Doc.layers.indexOf(bg); P.Doc.layers.splice(i, 1); P.Doc.layers.splice(bgIdx, 0, bg); }
     T.setActive('move');
     return { bgMoved, rectMoved, firstSel: firstSel.length === 1 && firstSel[0] === rectL.id };
   });
