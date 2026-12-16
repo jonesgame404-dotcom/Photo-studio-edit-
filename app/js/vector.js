@@ -1343,19 +1343,119 @@ const VEC = (() => {
   /* ============================================================
      12 · TEXT → VECTOR OUTLINES
      ============================================================ */
-  function textToShape(t) {
-    const b = P.textBounds(t);
-    const pad = 6;
-    const w = Math.max(4, Math.ceil(b.w + pad * 2)), h = Math.max(4, Math.ceil(b.h + pad * 2));
-    const c = P.makeCanvas(w, h), g = P.ctx2d(c);
-    g.translate(-b.x + pad, -b.y + pad);
-    try { P.drawText(g, t); } catch (e) { return null; }
-    const img = g.getImageData(0, 0, w, h);
-    const loops = traceMask(img, 1.4);
-    if (!loops.length) return null;
+  /* ------------------------------------------------------------
+     12b · TEXT → GLYPH OUTLINES (v1.9)
+     The browser gives no access to font outlines, so the glyphs are rasterised with the real
+     text engine at a high supersampling factor (≥ 220 px per em, up to 8×) and traced back
+     into Bézier paths: every connected glyph becomes one compound path (outer contour + its
+     counters / holes, even-odd), corners stay sharp, curves get smooth tangents. Works for
+     any font / weight / style, rotated, sheared, scaled, outlined, vertical and curved text
+     because it uses PAS.drawText itself.                                                    */
+  function textGeometryOf(t) {
+    const T = Object.assign({}, t); T.color = '#000'; T.shadow = null; T.outline = null; T.effects = null;
+    const b = P.textBounds(T);
+    const pad = Math.max(10, (T.size || 24) * 0.7);
+    const w0 = Math.max(4, b.w + pad * 2), h0 = Math.max(4, b.h + pad * 2);
+    let k = Math.min(8, Math.max(3, Math.ceil(300 / Math.max(6, T.size || 24))));
+    const maxPix = 14e6; if (w0 * h0 * k * k > maxPix) k = Math.max(1, Math.floor(Math.sqrt(maxPix / (w0 * h0))));
+    const W = Math.ceil(w0 * k), H = Math.ceil(h0 * k);
+    const c = P.makeCanvas(W, H), g = P.ctx2d(c);
+    g.scale(k, k); g.translate(-b.x + pad, -b.y + pad);
+    try { P.drawText(g, T); } catch (e) { return { loops: [], k, off: { x: 0, y: 0 } }; }
+    const img = g.getImageData(0, 0, W, H);
+    const raw = traceMask(img, Math.max(0.5, k * 0.18));
     const off = { x: b.x - pad, y: b.y - pad };
-    const shifted = loops.map(lp => lp.map(p => ({ x: p.x + off.x, y: p.y + off.y })));
-    return loopsToShape(shifted, { fill: typeof t.color === 'string' ? t.color : '#ffffff', stroke: 'none' });
+    const loops = raw.map(lp => lp.map(p => ({ x: p.x / k + off.x, y: p.y / k + off.y }))).filter(lp => lp.length >= 3);
+    return { loops, k, off };
+  }
+  const loopArea = pts => { let a = 0; for (let i = 0, n = pts.length; i < n; i++) { const p = pts[i], q = pts[(i + 1) % n]; a += p.x * q.y - q.x * p.y; } return a / 2; };
+  const loopBox = pts => { let x0 = 1e18, y0 = 1e18, x1 = -1e18, y1 = -1e18; pts.forEach(p => { if (p.x < x0) x0 = p.x; if (p.x > x1) x1 = p.x; if (p.y < y0) y0 = p.y; if (p.y > y1) y1 = p.y; }); return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }; };
+  const pip = (pts, x, y) => { let inside = false; for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) { const a = pts[i], b = pts[j]; if ((a.y > y) !== (b.y > y) && x < (b.x - a.x) * (y - a.y) / ((b.y - a.y) || 1e-12) + a.x) inside = !inside; } return inside; };
+  /* polyline (already simplified) → anchors with corner detection */
+  function fitGlyphLoop(pts, cornerDeg = 46) {
+    const n = pts.length; if (n < 3) return null;
+    const out = [];
+    const cosLim = Math.cos(cornerDeg * Math.PI / 180);
+    for (let i = 0; i < n; i++) {
+      const prev = pts[(i - 1 + n) % n], cur = pts[i], next = pts[(i + 1) % n];
+      const ax = cur.x - prev.x, ay = cur.y - prev.y, bx = next.x - cur.x, by = next.y - cur.y;
+      const la = Math.hypot(ax, ay) || 1e-9, lb = Math.hypot(bx, by) || 1e-9;
+      const cosT = (ax * bx + ay * by) / (la * lb);
+      const corner = cosT < cosLim;           /* turn sharper than cornerDeg → corner anchor */
+      if (corner) out.push({ x: cur.x, y: cur.y, ix: 0, iy: 0, ox: 0, oy: 0, smooth: false });
+      else {
+        /* Catmull-Rom style tangent, each handle ≤ 1/3 of the neighbouring span */
+        let tx = next.x - prev.x, ty = next.y - prev.y; const lt = Math.hypot(tx, ty) || 1e-9; tx /= lt; ty /= lt;
+        const hi = Math.min(la, lb) / 3 * (la / Math.max(la, lb) < .35 || lb / Math.max(la, lb) < .35 ? .8 : 1);
+        out.push({ x: cur.x, y: cur.y, ix: -tx * Math.min(hi, la / 3), iy: -ty * Math.min(hi, la / 3), ox: tx * Math.min(hi, lb / 3), oy: ty * Math.min(hi, lb / 3), smooth: true });
+      }
+    }
+    return out;
+  }
+  /** text object → [{shape, char, box}] — one editable compound path per connected glyph */
+  function textToGlyphShapes(t, opts = {}) {
+    const { loops } = textGeometryOf(t);
+    if (!loops.length) return [];
+    const tol = opts.tolerance ?? Math.max(0.12, (t.size || 24) / 400);
+    const simp = loops.map(lp => simplifyClosed(lp, tol)).filter(lp => lp.length >= 3 && Math.abs(loopArea(lp)) > 0.05);
+    const boxes = simp.map(loopBox);
+    /* containment depth → glyph roots (depth 0) + their holes / islands */
+    const depth = simp.map((lp, i) => { let d = 0; const p = lp[0]; for (let j = 0; j < simp.length; j++) { if (j === i) continue; const B = boxes[j]; if (p.x < B.x || p.x > B.x + B.w || p.y < B.y || p.y > B.y + B.h) continue; if (pip(simp[j], p.x, p.y)) d++; } return d; });
+    const roots = simp.map((_, i) => i).filter(i => depth[i] === 0);
+    const owner = i => { if (depth[i] === 0) return i; const p = simp[i][0]; let best = -1, bestA = 1e18; roots.forEach(r => { const B = boxes[r]; if (p.x < B.x || p.x > B.x + B.w || p.y < B.y || p.y > B.y + B.h) return; if (pip(simp[r], p.x, p.y)) { const a = Math.abs(loopArea(simp[r])); if (a < bestA) { bestA = a; best = r; } } }); return best; };
+    const groups = new Map(); roots.forEach(r => groups.set(r, []));
+    simp.forEach((lp, i) => { if (depth[i] === 0) return; const o = owner(i); if (o >= 0) groups.get(o).push(i); });
+    const fill = typeof t.color === 'string' ? t.color : '#000000';
+    const strokeOn = t.outline && t.outline.w > 0;
+    /* map glyphs to characters when the layout is simple (no rotation / curve) */
+    let charBoxes = null;
+    if (!t.rot && !t.skewX && !(t.curved && t.curved.enabled) && (t.sx == null || t.sx === 1) && (t.sy == null || t.sy === 1)) { try { charBoxes = P.textCharBoxes(t); } catch (e) { charBoxes = null; } }
+    const out = [];
+    const sorted = [...groups.keys()].sort((a, b) => (boxes[a].y + boxes[a].h / 2 > boxes[b].y + boxes[b].h + 2) ? 1 : (boxes[b].y + boxes[b].h / 2 > boxes[a].y + boxes[a].h + 2) ? -1 : boxes[a].x - boxes[b].x);
+    sorted.forEach(r => {
+      const main = fitGlyphLoop(simp[r]); if (!main) return;
+      const subs = groups.get(r).map(i => fitGlyphLoop(simp[i])).filter(Boolean);
+      const shape = { kind: 'path', anchors: main, closed: true, fill, stroke: strokeOn ? (t.outline.color || '#000') : 'none', strokeWidth: strokeOn ? t.outline.w * 2 : 0 };
+      if (subs.length) { shape.subs = subs; shape.fillRule = 'evenodd'; }
+      const box = boxes[r]; let ch = null, best = null;
+      if (charBoxes && charBoxes.length) {
+        const cx = box.x + box.w / 2, cy = box.y + box.h / 2; let bd = 1e18;
+        charBoxes.forEach(cb => { if (!cb.ch || !cb.ch.trim()) return; const d = Math.abs(cb.x + cb.w / 2 - cx) + (cy < cb.y - cb.h || cy > cb.y + cb.h * 1.6 ? 1e6 : 0); if (d < bd) { bd = d; best = cb; } });
+        if (best && bd < Math.max(best.w, 4) * 1.2) ch = best.ch; else best = null;
+      }
+      out.push({ shape, char: ch, box, _cb: best || null, _area: Math.abs(loopArea(simp[r])) });
+    });
+    /* multi-contour glyphs (i j ! ? : ; é …): join the detached pieces into ONE compound path —
+       by character box when known, else a small piece stacked right above/below a bigger one */
+    const join = (host, piece) => {
+      host.shape.subs = (host.shape.subs || []).concat([piece.shape.anchors], piece.shape.subs || []); host.shape.fillRule = 'evenodd';
+      const bx = Math.min(host.box.x, piece.box.x), by = Math.min(host.box.y, piece.box.y);
+      host.box = { x: bx, y: by, w: Math.max(host.box.x + host.box.w, piece.box.x + piece.box.w) - bx, h: Math.max(host.box.y + host.box.h, piece.box.y + piece.box.h) - by };
+      host._area += piece._area;
+    };
+    const size = t.size || 24;
+    for (let i = out.length - 1; i >= 0; i--) {
+      const g = out[i]; let host = null;
+      if (g._cb) host = out.find((h, j) => j !== i && h._cb === g._cb && h._area >= g._area && !(h._area === g._area && j > i));
+      else if (!charBoxes) {
+        const cands = out.filter((h, j) => j !== i && h._area > g._area * 4 && !(g.box.x + g.box.w < h.box.x - size * .05 || g.box.x > h.box.x + h.box.w + size * .05) && Math.min(Math.abs(g.box.y + g.box.h - h.box.y), Math.abs(h.box.y + h.box.h - g.box.y)) < size * .3);
+        if (cands.length === 1 && g._area < 0.2 * cands[0]._area && !(g.box.x < cands[0].box.x + cands[0].box.w && g.box.x + g.box.w > cands[0].box.x && g.box.y < cands[0].box.y + cands[0].box.h && g.box.y + g.box.h > cands[0].box.y && g.box.w > cands[0].box.w * .9)) host = cands[0];
+      }
+      if (host) { join(host, g); out.splice(i, 1); }
+    }
+    out.forEach(g => { delete g._cb; delete g._area; });
+    return out;
+  }
+  /** whole text as one compound path (legacy API, now vector-quality) */
+  function textToShape(t) {
+    const glyphs = textToGlyphShapes(t);
+    if (!glyphs.length) return null;
+    const first = glyphs[0].shape;
+    const shape = { kind: 'path', anchors: first.anchors, closed: true, fill: first.fill, stroke: first.stroke, strokeWidth: first.strokeWidth, fillRule: 'evenodd', subs: [] };
+    (first.subs || []).forEach(sb => shape.subs.push(sb));
+    glyphs.slice(1).forEach(g => { shape.subs.push(g.shape.anchors); (g.shape.subs || []).forEach(sb => shape.subs.push(sb)); });
+    if (!shape.subs.length) delete shape.subs;
+    return shape;
   }
 
   /* ============================================================
@@ -1734,7 +1834,7 @@ const VEC = (() => {
     /* blend / mesh */
     newBlend, renderBlend, newMesh, renderMesh, hitMeshNode,
     /* text outlines */
-    textToShape,
+    textToShape, textToGlyphShapes, textGeometryOf, fitGlyphLoop,
     /* export */
     docToSVG, docToPDF, alphaBBox, layerImageHref,
     /* perspective */

@@ -1133,20 +1133,38 @@ const UI = (() => {
   }
 
   /* ---------------- text → outlines ---------------- */
-  function convertToOutlines() {
-    const l = P.activeLayer();
+  /* Create Outlines — v1.9: real glyph geometry (VEC.textToGlyphShapes). Default result is an
+     Illustrator-style group with one compound path per letter; opts.single → one compound path
+     (used by Puppet Warp); opts.keep → the original text stays as a hidden layer. */
+  function convertToOutlines(target, opts = {}) {
+    const l = target && target.type === 'text' ? target : P.activeLayer();
     if (!l || l.type !== 'text') { toast('Select a text layer first', 'err'); return; }
     if (!window.VEC) return;
+    if (!opts.single && window.ShapeBuilder && window.ShapeBuilder.outlineTextLayer) {
+      const made = window.ShapeBuilder.outlineTextLayer(l, { keep: !!opts.keep });
+      if (made && made.length) {
+        const ids = made.map(m => m.id);
+        P.Doc.active = P.layerIndex(ids[ids.length - 1]);
+        if (window.Studio && window.Studio.setSel) window.Studio.setSel(ids, ids[ids.length - 1]); else P.Doc.selIds = ids;
+        if (!opts.silent) History.pushFull('Create Outlines');
+        Bus.emit('layers'); P.markDirty();
+        toast(`Text converted to ${made.length} editable glyph path${made.length === 1 ? '' : 's'}${opts.keep ? ' (original text kept hidden)' : ''}`);
+        return made;
+      }
+    }
     const sh = window.VEC.textToShape(JSON.parse(JSON.stringify(l.text)));
     if (!sh) { toast('Could not trace the text into outlines', 'err'); return; }
     const idx = P.layerIndex(l.id);
     const nl = P.createLayer({ type: 'vector', name: (l.name || 'Text') + ' outlines', shape: sh });
+    nl.opacity = l.opacity; if (typeof l.blend === 'string') nl.blend = l.blend; nl.groupId = l.groupId; nl.layerId = l.layerId || null;
     P.Doc.layers.splice(idx + 1, 0, nl);
-    P.Doc.layers.splice(idx, 1);
+    if (opts.keep) { l.visible = false; l.locked = true; } else P.Doc.layers.splice(idx, 1);
     P.Doc.active = P.layerIndex(nl.id);
-    History.pushFull('Create Outlines');
+    if (window.Studio && window.Studio.setSel) window.Studio.setSel([nl.id], nl.id);
+    if (!opts.silent) History.pushFull('Create Outlines');
     Bus.emit('layers'); P.markDirty();
     toast('Text converted to vector outlines');
+    return [nl];
   }
 
   /* ---------------- toolbar customization ---------------- */

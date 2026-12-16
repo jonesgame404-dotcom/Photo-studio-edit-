@@ -79,7 +79,7 @@ const StudioWarp = (() => {
     pwReset(); pw.layer = l;
     if (l.type === 'vector') { const ps = toPathShape(l.shape); if (!ps) return false; l.shape = ps; pw.orig = JSON.parse(JSON.stringify(ps)); }
     else if (l.type === 'raster') { const c = P.makeCanvas(l.canvas.width, l.canvas.height); P.ctx2d(c).drawImage(l.canvas, 0, 0); pw.orig = c; }
-    else if (l.type === 'text') { toast('Text is converted to outlines for Puppet Warp (undo to restore)', 'ok'); U().convertToOutlines(l); const nl = P.activeLayer(); if (!nl || nl.type !== 'vector') return false; return pwBegin(nl); }
+    else if (l.type === 'text') { toast('Text is converted to outlines for Puppet Warp (undo to restore)', 'ok'); U().convertToOutlines(l, { single: true }); const nl = P.activeLayer(); if (!nl || nl.type !== 'vector') return false; return pwBegin(nl); }
     else { toast('Puppet Warp works on vector shapes, text and image layers', 'err'); return false; }
     return true;
   }

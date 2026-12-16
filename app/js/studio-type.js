@@ -396,7 +396,8 @@ const StudioType = (() => {
     S().registerPanel('actions', 'Actions', renderActions);
     ['character', 'paragraph', 'glyphs', 'swatches', 'actions'].forEach(id => C.add('win.' + id, { character: 'Character', paragraph: 'Paragraph', glyphs: 'Glyphs', swatches: 'Swatches & Colour', actions: 'Actions' }[id], () => S().showPanel(id), { group: 'Window', needsDoc: false, noRecord: true }));
     C.add('type.fontBrowser', 'Font Browser…', () => fontBrowser(fm => setText(x => x.font = fm, 'Font') || (() => { const s = T().ts('text'); s.font = fm; T().saveTS(); Bus.emit('props'); })()), { group: 'Type', needsDoc: false });
-    C.add('type.outlines', 'Create Outlines', () => { const ls = textLayers(); if (!ls.length) return toast('Select text', 'err'); ls.forEach(l => U().convertToOutlines(l)); S().refresh(); return true; }, { key: 'Ctrl+Shift+O', group: 'Type' });
+    C.add('type.outlinesKeep', 'Create Outlines (keep text)', () => { const ls = textLayers(); if (!ls.length) return toast('Select text', 'err'); ls.forEach(l => U().convertToOutlines(l, { keep: true, silent: true })); P.History.pushFull('Create Outlines'); S().refresh(); return true; }, { group: 'Type' });
+    C.add('type.outlines', 'Create Outlines', () => { const ls = textLayers(); if (!ls.length) return toast('Select text', 'err'); ls.forEach(l => U().convertToOutlines(l, { silent: true })); P.History.pushFull('Create Outlines'); S().refresh(); return true; }, { key: 'Ctrl+Shift+O', group: 'Type' });
     C.add('type.thread', 'Thread Overflow Text', () => { const ls = textLayers(); if (!ls.length) return toast('Select area text', 'err'); threadOverflow(ls[ls.length - 1]); return true; }, { group: 'Type' });
     C.add('type.wrap', 'Make Text Wrap', () => { const ls = textLayers(); if (!ls.length) return toast('Select text + object', 'err'); wrapAround(ls[ls.length - 1]); return true; }, { group: 'Type' });
     C.add('type.case', 'Change Case › UPPER', () => setText(x => x.content = String(x.content).toUpperCase(), 'Change Case'), { group: 'Type' });
@@ -409,7 +410,7 @@ const StudioType = (() => {
     C.add('act.stop', 'Stop Recording', () => Actions.stop(), { group: 'Actions', needsDoc: false, noRecord: true });
     C.add('act.panel', 'Actions Panel', () => S().showPanel('actions'), { group: 'Actions', needsDoc: false, noRecord: true });
     const mi = id => { const c = C.map.get(id); return [c.name, c.key || '', () => C.run(id), c.needsDoc === false ? null : () => !doc()]; };
-    U().addMenu('Type', [mi('type.fontBrowser'), ['Character Panel', '', () => S().showPanel('character')], ['Paragraph Panel', '', () => S().showPanel('paragraph')], ['Glyphs Panel', '', () => S().showPanel('glyphs')], null, mi('type.outlines'), mi('type.thread'), mi('type.wrap'), mi('type.fitHeadline'), null, mi('type.case'), mi('type.caseLower'), mi('type.caseTitle')], 'Select');
+    U().addMenu('Type', [mi('type.fontBrowser'), ['Character Panel', '', () => S().showPanel('character')], ['Paragraph Panel', '', () => S().showPanel('paragraph')], ['Glyphs Panel', '', () => S().showPanel('glyphs')], null, mi('type.outlines'), mi('type.outlinesKeep'), mi('type.thread'), mi('type.wrap'), mi('type.fitHeadline'), null, mi('type.case'), mi('type.caseLower'), mi('type.caseTitle')], 'Select');
     U().addMenuItems('Edit', [null, mi('color.recolor'), mi('color.swatchFg'), null, mi('act.record'), mi('act.stop'), mi('act.panel')]);
     U().buildMenubar();
     registerDimensionTools();

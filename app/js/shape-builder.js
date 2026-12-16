@@ -510,18 +510,85 @@
   const St = { arr: null, key: '', hover: null, sel: new Set(), dragging: false, mode: 'merge', path: [], last: null, cands: [] };
   const ts = () => (T() && T().ts ? T().ts('shapebuilder') : {}) || {};
   const styleOf = sh => ({ fill: sh.fill == null ? '#1473e6' : sh.fill, stroke: sh.stroke == null ? 'none' : sh.stroke, strokeWidth: sh.strokeWidth || 0, fills: sh.fills, strokes: sh.strokes, dash: sh.dash });
+  /* ---------------- text support (v1.9) ----------------
+     Text objects take part with their real glyph geometry: VEC.textToGlyphShapes traces the
+     glyphs of the live text engine (any font / weight / rotation / curve / outline) into
+     compound Bézier paths — one virtual entry per glyph (so every letter, counter and
+     overlap is a region of its own). The text layer itself is left untouched until an
+     operation actually trims / removes one of its glyphs; then it is converted into an
+     editable "<name> outlines" group (original text kept as a hidden layer when the
+     "Keep original text" option is on).                                                   */
+  const isTextCand = l => l.type === 'text' && l.text && String(l.text.content ?? '').trim() && l.visible !== false && !l.locked;
+  const glyphCache = new Map(); /* layerId → {key, glyphs} */
+  function textKey(l) { return JSON.stringify(l.text) + '|' + (l.x || 0) + ',' + (l.y || 0); }
+  function glyphsOf(l) {
+    const key = textKey(l); const c = glyphCache.get(l.id);
+    if (c && c.key === key) return c.glyphs;
+    let gs = [];
+    try { gs = V().textToGlyphShapes(l.text) || []; } catch (e) { console.error('text outlines', e); gs = []; }
+    if (l.x || l.y) gs.forEach(g => V().translateShape ? V().translateShape(g.shape, l.x || 0, l.y || 0) : P().translateShape(g.shape, l.x || 0, l.y || 0));
+    if (glyphCache.size > 24) glyphCache.delete(glyphCache.keys().next().value);
+    glyphCache.set(l.id, { key, glyphs: gs });
+    return gs;
+  }
+  /* candidate layer → arrangement entries (vector: itself · text: one entry per glyph) */
+  function entriesOf(l) {
+    if (l.type !== 'text') return [l];
+    const gs = glyphsOf(l);
+    return gs.map((g, k) => ({ id: l.id, name: (l.name || 'Text') + (g.char ? ' · ' + g.char : ' · glyph ' + (k + 1)), shape: g.shape, opacity: l.opacity, blend: l.blend, _text: l, _glyph: k, _char: g.char, type: 'glyph' }));
+  }
+  /** turn a text layer into an editable group of glyph paths (one compound path per letter).
+      opts.keep → the original text stays as a hidden, locked layer under the outlines.
+      Returns the new glyph layers (bottom → top) or null. */
+  function outlineTextLayer(l, opts = {}) {
+    const d = doc(); if (!d || !l || l.type !== 'text') return null;
+    const gs = glyphsOf(l); if (!gs.length) return null;
+    const idx = P().layerIndex(l.id); if (idx < 0) return null;
+    const G = d.groups || (d.groups = {});
+    const gid = 'g' + Math.random().toString(36).slice(2, 9);
+    G[gid] = { id: gid, name: (l.name || 'Text') + ' outlines', opacity: 1, visible: true, parent: l.groupId || null, layerId: l.layerId || undefined };
+    if (G[gid].layerId === undefined) delete G[gid].layerId;
+    const made = gs.map((g, k) => {
+      const nl = P().createLayer({ type: 'vector', name: g.char ? g.char : 'glyph ' + (k + 1), shape: JSON.parse(JSON.stringify(g.shape)) });
+      nl.opacity = l.opacity; if (typeof l.blend === 'string') nl.blend = l.blend; nl.groupId = gid; nl.layerId = l.layerId || null; nl.effects = l.effects ? JSON.parse(JSON.stringify(l.effects)) : null;
+      return nl;
+    });
+    if (opts.keep) { l.visible = false; l.locked = true; if (!/\(text\)$/.test(l.name || '')) l.name = (l.name || 'Text') + ' (text)'; d.layers.splice(idx + 1, 0, ...made); }
+    else d.layers.splice(idx, 1, ...made);
+    if (S() && S().state && S().state.expandedG) S().state.expandedG.add(gid);
+    if (window.LayersPanel && window.LayersPanel.state) window.LayersPanel.state.expandedG.add(gid);
+    made.forEach(nl => P().invalidateLayer(nl));
+    return made;
+  }
+  /* before an operation: materialise every text whose glyphs are about to be trimmed */
+  function materializeText(arr, sel, mode, keep) {
+    const d = doc(); const touched = new Map(); /* textLayer → Set(glyph indices in arr.layers) */
+    arr.layers.forEach((e, si) => { if (!e._text) return; const hit = arr.faces.some((f, fi) => sel.has(fi) && f.containers.includes(si)); if (!hit) return; if (!touched.has(e._text)) touched.set(e._text, []); touched.get(e._text).push(si); });
+    if (!touched.size) return [];
+    if (keep && mode !== 'subtract') return [...touched.keys()]; /* originals untouched: nothing to convert */
+    const names = [];
+    touched.forEach((sis, tl) => {
+      const real = outlineTextLayer(tl, { keep: !!ts().keepText });
+      if (!real) return;
+      arr.layers.forEach((e, si) => { if (e._text === tl) arr.layers[si] = real[e._glyph] || e; });
+      names.push(tl.name);
+    });
+    if (names.length) toast(`Text converted to editable outlines: ${names.join(', ')}${ts().keepText ? ' (original text kept hidden — undo to restore)' : ' (undo to restore the text)'}`);
+    return [...touched.keys()];
+  }
   function candidates() {
     const d = doc(); if (!d) return [];
-    const isV = l => l.type === 'vector' && l.shape && l.visible !== false && !l.locked;
+    const isV = l => (l.type === 'vector' && l.shape && l.visible !== false && !l.locked) || isTextCand(l);
     let ls = S() && S().selLayers ? S().selLayers().filter(isV) : [];
     if (ls.length < 2) ls = d.layers.filter(isV);
     return ls.slice(0, 48);
   }
   function arrangement(force) {
     const d = doc(); if (!d) return null;
-    const ls = candidates();
+    const cands = candidates();
+    const ls = cands.flatMap(entriesOf).slice(0, 160);
     const o = ts();
-    const key = ls.map(l => l.id).join(',') + '|' + (P().History.idx) + '|' + (P().History.entries ? P().History.entries.length : 0) + '|' + (o.gap ? 1 : 0) + '|' + (o.gapSize || 0) + '|' + ls.map(l => l.shape && (l.shape.x ?? l.shape.cx ?? (l.shape.anchors ? l.shape.anchors[0] && l.shape.anchors[0].x : 0))).join(',');
+    const key = ls.map(l => l.id + (l._glyph != null ? '.' + l._glyph : '')).join(',') + '|' + cands.filter(l => l.type === 'text').map(textKey).join('#').length + '|' + (P().History.idx) + '|' + (P().History.entries ? P().History.entries.length : 0) + '|' + (o.gap ? 1 : 0) + '|' + (o.gapSize || 0) + '|' + ls.map(l => l.shape && (l.shape.x ?? l.shape.cx ?? (l.shape.anchors ? l.shape.anchors[0] && l.shape.anchors[0].x : 0))).join(',');
     if (!force && St.arr && St.key === key) return St.arr;
     if (ls.length < 1) { St.arr = null; St.key = key; return null; }
     try {
@@ -582,6 +649,7 @@
     const d = doc(); if (!d || !arr || !selFaces.length) return false;
     const o = ts(); const keep = !!o.keep;
     const sel = new Set(selFaces);
+    materializeText(arr, sel, mode, keep);
     const layers = arr.layers; const made = []; const removed = new Set(); const replaced = new Map(); /* layerId → [shapes] */
     const facesOf = li => arr.faces.map((f, i) => f.containers.includes(li) ? i : -1).filter(i => i >= 0);
     const label = mode === 'merge' ? 'Shape Builder: Merge' : mode === 'subtract' ? 'Shape Builder: Subtract' : 'Shape Builder: Divide';
@@ -642,7 +710,7 @@
     down(pt, e) {
       const d = doc(); if (!d) { toast('Open or create a document first', 'err'); return; }
       const arr = arrangement();
-      if (!arr || !arr.regions.length || (arr.layers.length < 2 && arr.regions.length < 2)) { toast('Shape Builder needs two or more overlapping vector shapes (select them, or all visible shapes are used)', 'err'); return; }
+      if (!arr || !arr.regions.length || (arr.layers.length < 2 && arr.regions.length < 2)) { toast('Shape Builder needs two or more overlapping shapes or text objects (select them, or all visible shapes are used)', 'err'); return; }
       const o = ts();
       const m = (o.mode || 'Merge').toLowerCase();
       St.mode = (e && e.altKey) ? 'subtract' : m;
@@ -722,6 +790,8 @@
         { k: 'strokeWidth', t: 'range', label: 'Stroke width', min: 0, max: 40, def: 0, unit: 'px' },
         { k: 'preview', t: 'color', label: 'Selection preview colour', def: '#ff4fa3' },
         { k: 'keep', t: 'check', label: 'Keep original shapes', def: false },
+        { k: 'keepText', t: 'check', label: 'Keep original text (hidden layer) when text is outlined', def: true },
+        { k: 'textnote', t: 'note', label: 'Text objects take part with their real glyph outlines (letters, counters and overlaps are separate regions). A text is converted to an editable “outlines” group only when one of its letters is actually cut.' },
         { k: 'undo', t: 'btn', label: 'History', btn: 'Undo', fn: () => P().History.undo() },
         { k: 'redo', t: 'btn', label: '', btn: 'Redo', fn: () => P().History.redo() },
         { k: 'divall', t: 'btn', label: 'Divide', btn: 'Divide All Regions', fn: divideAll },
@@ -735,5 +805,5 @@
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => setTimeout(init, 0)); else setTimeout(init, 0);
 
-  window.ShapeBuilder = { build, shapeToLoops, facesToShape, boundaryCycles, components, regionAt, faceAt, distToPoly, cycleToAnchors, insidePoint, apply, divideAll, arrangement, subCubic, cubicAt, polyArea, pointInPoly, state: St };
+  window.ShapeBuilder = { outlineTextLayer, glyphsOf, entriesOf, build, shapeToLoops, facesToShape, boundaryCycles, components, regionAt, faceAt, distToPoly, cycleToAnchors, insidePoint, apply, divideAll, arrangement, subCubic, cubicAt, polyArea, pointInPoly, state: St };
 })();
